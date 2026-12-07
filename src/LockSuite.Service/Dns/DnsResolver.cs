@@ -57,7 +57,8 @@ public sealed class DnsResolver : IDisposable
         "msftncsi.com",
         "time.windows.com",
         "ntp.org",
-        "turns.goog"
+        "turns.goog",
+        "zoom.us"
     };
 
     private static readonly HashSet<string> DirectFirstLabels = new(StringComparer.OrdinalIgnoreCase)

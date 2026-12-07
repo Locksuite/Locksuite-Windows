@@ -228,6 +228,8 @@ public class DnsPacketTests
     [InlineData("turn2.example.com", true)]
     [InlineData("meet.turns.goog", true)]
     [InlineData("workspace.turns.goog", true)]
+    [InlineData("app.zoom.us", true)]
+    [InlineData("us02web.zoom.us", true)]
     [InlineData("imap.gmail.com", true)]
     [InlineData("time.windows.com", true)]
     [InlineData("meet.google.com", false)]

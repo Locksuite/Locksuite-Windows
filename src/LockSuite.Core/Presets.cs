@@ -90,12 +90,25 @@ public static class Presets
     public const string IdGoogleDocs = "google-docs";
     public const string IdGooglePhotos = "google-photos";
     public const string IdGoogleKeep = "google-keep";
+    public const string IdGoogleCalendar = "google-calendar";
+    public const string IdGoogleContacts = "google-contacts";
     public const string IdGoogleMeet = "google-meet";
     public const string IdGoogleTranslate = "google-translate";
+    public const string IdZoom = "zoom";
+    public const string IdSefaria = "sefaria";
+    public const string IdHebrewBooks = "hebrewbooks";
+    public const string IdAlHaTorah = "alhatorah";
+    public const string IdKolHalashon = "kolhalashon";
+    public const string IdOtzar = "otzar";
+    public const string IdHebcal = "hebcal";
+    public const string IdMyZmanim = "myzmanim";
     public const string IdProg = "prog";
     public const string IdMitmachim = "mitmachim";
     public const string IdKore = "kore";
+    public const string IdJdn = "jdn";
     public const string IdMercadoPago = "mercadopago";
+    public const string IdArca = "arca";
+    public const string IdMiArgentina = "mi-argentina";
     public const string IdWindowsUpdate = "windows-update";
     public const string IdWebCommons = "web-commons";
     public const string IdCaptcha = "captcha";
@@ -397,6 +410,26 @@ public static class Presets
         "lh*.google.com",                          // miniaturas y dibujos
     });
 
+    private static readonly string[] CalendarDomains = Combine(GoogleCore, new[]
+    {
+        "calendar.google.com",
+        "calendar-pa.googleapis.com",              // API de eventos de Calendar
+        "calendarsync-pa.googleapis.com",          // sincronizacion de calendarios
+        "tasks.google.com",                        // panel lateral de Tareas
+        "tasks-pa.googleapis.com",
+        "contacts.google.com",                     // autocompletado de invitados
+        "client-channel.google.com",               // actualizaciones en tiempo real
+        "lh*.google.com",                          // avatar y miniaturas
+    });
+
+    private static readonly string[] ContactsDomains = Combine(GoogleCore, new[]
+    {
+        "contacts.google.com",
+        "contacts.googleapis.com",
+        "people.googleapis.com",                   // API de Contactos / People
+        "lh*.google.com",                          // fotos de contacto
+    });
+
     private static readonly string[] MeetDomains = Combine(GoogleCore, new[]
     {
         "meet.google.com",                         // app web de Meet y stream.meet.google.com
@@ -519,6 +552,64 @@ public static class Presets
         "www.gstatic.com",
     };
 
+    private static readonly string[] ZoomDomains =
+    {
+        "zoom.us",                                 // app.zoom.us, us02web., st1., media WebRTC (NO incluye www.zoom.com)
+        "zoomapp.cloud",                           // validacion de certificados y servicios de la app
+        "hcaptcha.com",                            // verificacion al iniciar sesion
+        "challenges.cloudflare.com",
+    };
+
+    private static readonly string[] SefariaDomains =
+    {
+        "=sefaria.org",                            // raiz y www (excluye chat.sefaria.org IA y trackers)
+        "www.sefaria.org",
+        "=sefaria.org.il",
+        "www.sefaria.org.il",
+        "fonts.googleapis.com",
+        "fonts.gstatic.com",
+        "use.typekit.net",                         // fuentes hebreas de Sefaria
+        "p.typekit.net",
+        "www.gstatic.com",
+    };
+
+    private static readonly string[] HebrewBooksDomains =
+    {
+        "hebrewbooks.org",                         // sitio principal, beta. (visor PDF/miniaturas) y download. (PDFs)
+    };
+
+    private static readonly string[] AlHaTorahDomains =
+    {
+        "alhatorah.org",                           // portal, mg. (Mikraot Gedolot), users. y comentarios
+    };
+
+    private static readonly string[] KolHalashonDomains =
+    {
+        "kolhalashon.com",                         // www., www2. y media-cdn.kolhalashon.com (audio/video de shiurim)
+        "fonts.googleapis.com",
+        "fonts.gstatic.com",
+        "js.nagich.co.il",                         // boton de accesibilidad usado por el sitio
+    };
+
+    private static readonly string[] OtzarDomains =
+    {
+        "otzar.org",                               // tablet.otzar.org, www.otzar.org y servidores de escaneos/API
+    };
+
+    private static readonly string[] HebcalDomains =
+    {
+        "hebcal.com",                              // calendario hebreo, zmanim y parasha (excluye publicidad Google)
+        "fonts.gstatic.com",
+        "cdn.jsdelivr.net",
+    };
+
+    private static readonly string[] MyZmanimDomains =
+    {
+        "myzmanim.com",                            // horarios halajicos por ciudad
+        "fonts.googleapis.com",
+        "fonts.gstatic.com",
+    };
+
     private static readonly string[] KoreDomains =
     {
         "=kore.co.il",                                     // raiz (excluye ads., ext. y lp.kore.co.il)
@@ -531,14 +622,50 @@ public static class Presets
         "challenges.cloudflare.com",                       // verificacion de Cloudflare si aparece
     };
 
+    private static readonly string[] JdnDomains =
+    {
+        "=jdn.co.il",                                      // raiz y www (excluye advertising.jdn.co.il y redes)
+        "www.jdn.co.il",                                   // noticias y fotos propias (/wp-content/uploads)
+        "cdn.jsdelivr.net",                                // scripts de interfaz
+        "challenges.cloudflare.com",                       // verificacion de Cloudflare si aparece
+    };
+
     private static readonly string[] MercadoPagoDomains =
     {
         "mercadopago.com.ar",
         "mercadopago.com",
-        "www.mercadolibre.com",   // inicio de sesion unificado (/jms/mla/lgz/login)
+        "=www.mercadolibre.com",  // SOLO selector/login unificado (/jms/mla/lgz/login, sin fotos); NO abre mercadolibre.com.ar
         "api.mercadolibre.com",   // API usada por la portada y checkout de Mercado Pago
-        "mercadolibre.com.ar",    // MP se apoya en dominios de ML (play.mercadolibre.com.ar queda bloqueado)
-        "mlstatic.com"            // estaticos/CDN de ML
+        "mlstatic.com"            // estaticos/CDN de Mercado Pago
+    };
+
+    private static readonly string[] ArcaDomains =
+    {
+        // Solo portales de Clave Fiscal y servicios (NO incluye www.arca.gob.ar ni www.afip.gob.ar con banners)
+        "auth.afip.gob.ar",
+        "auth.arca.gob.ar",
+        "serviciosweb.afip.gob.ar",
+        "serviciosweb2.afip.gob.ar",
+        "servicioscf.afip.gob.ar",
+        "serviciosjava.afip.gob.ar",
+        "serviciosjava2.afip.gob.ar",
+        "portalcf.cloud.afip.gob.ar",
+        "portalcf.cloud.arca.gob.ar",
+        "fe.afip.gob.ar",
+        "monotributo.afip.gob.ar",
+        "servicios1.afip.gob.ar",
+        "seti.afip.gob.ar",
+        "servicios.arca.gob.ar",
+    };
+
+    private static readonly string[] MiArgentinaDomains =
+    {
+        // Solo login y perfil de tramites (NO incluye www.argentina.gob.ar con noticias ni fotos institucionales)
+        "mi.argentina.gob.ar",
+        "id.argentina.gob.ar",
+        "api.argentina.gob.ar",
+        "cdn.argentina.gob.ar",
+        "mapa-ign.argentina.gob.ar",
     };
 
     // ------------------------------------------------------------------------------------
@@ -685,6 +812,32 @@ public static class Presets
         },
         new PresetDefinition
         {
+            Id = IdGoogleCalendar,
+            Name = "Google Calendar",
+            Domains = CalendarDomains,
+            EnabledByDefault = false,
+            EnabledOnUpgrade = false,
+            IsService = true,
+            Title = "Google Calendar",
+            Icon = "📅",
+            Description = "Agenda, recordatorios y tareas de Google Calendar.",
+            OpenUrl = "https://calendar.google.com/calendar/u/0/r"
+        },
+        new PresetDefinition
+        {
+            Id = IdGoogleContacts,
+            Name = "Google Contacts",
+            Domains = ContactsDomains,
+            EnabledByDefault = false,
+            EnabledOnUpgrade = false,
+            IsService = true,
+            Title = "Google Contacts",
+            Icon = "👤",
+            Description = "Libreta de contactos de Google (contacts.google.com).",
+            OpenUrl = "https://contacts.google.com/u/0/"
+        },
+        new PresetDefinition
+        {
             Id = IdGoogleMeet,
             Name = "Google Meet",
             Domains = MeetDomains,
@@ -710,6 +863,112 @@ public static class Presets
             Description = "Traductor de texto, diccionario y audio de Google (translate.google.com).",
             Notice = "La pestaña «Sitios web» (*.translate.goog) sigue bloqueada a propósito para que no funcione como proxy.",
             OpenUrl = "https://translate.google.com/"
+        },
+        new PresetDefinition
+        {
+            Id = IdZoom,
+            Name = "Zoom",
+            Domains = ZoomDomains,
+            EnabledByDefault = false,
+            EnabledOnUpgrade = false,
+            IsService = true,
+            Title = "Zoom",
+            Icon = "📹",
+            Description = "Videollamadas y clases por Zoom (app de escritorio y cliente web app.zoom.us).",
+            Notice = "Entrá con «Abrir» (app.zoom.us/wc) o desde la app de Zoom; la portada publicitaria www.zoom.com queda bloqueada a propósito.",
+            OpenUrl = "https://app.zoom.us/wc"
+        },
+        new PresetDefinition
+        {
+            Id = IdSefaria,
+            Name = "Sefaria",
+            Domains = SefariaDomains,
+            EnabledByDefault = false,
+            EnabledOnUpgrade = false,
+            IsService = true,
+            Title = "Sefaria",
+            Icon = "📖",
+            Description = "Biblioteca de Torá, Talmud, Halajá y comentarios (100% texto).",
+            Notice = "Sin asistente de IA (chat.sefaria.org) ni rastreadores.",
+            OpenUrl = "https://www.sefaria.org/texts"
+        },
+        new PresetDefinition
+        {
+            Id = IdHebrewBooks,
+            Name = "HebrewBooks",
+            Domains = HebrewBooksDomains,
+            EnabledByDefault = false,
+            EnabledOnUpgrade = false,
+            IsService = true,
+            Title = "HebrewBooks",
+            Icon = "📚",
+            Description = "Biblioteca gratuita de sefarim en PDF (visor online y descargas).",
+            OpenUrl = "https://hebrewbooks.org/"
+        },
+        new PresetDefinition
+        {
+            Id = IdAlHaTorah,
+            Name = "AlHaTorah",
+            Domains = AlHaTorahDomains,
+            EnabledByDefault = false,
+            EnabledOnUpgrade = false,
+            IsService = true,
+            Title = "AlHaTorah",
+            Icon = "📜",
+            Description = "Mikraot Gedolot, mefarshim y concordancia (solo texto).",
+            OpenUrl = "https://alhatorah.org/"
+        },
+        new PresetDefinition
+        {
+            Id = IdKolHalashon,
+            Name = "Kol Halashon",
+            Domains = KolHalashonDomains,
+            EnabledByDefault = false,
+            EnabledOnUpgrade = false,
+            IsService = true,
+            Title = "Kol Halashon",
+            Icon = "🎧",
+            Description = "Shiurim de Torá en audio y video (kolhalashon.com).",
+            OpenUrl = "https://www.kolhalashon.com/"
+        },
+        new PresetDefinition
+        {
+            Id = IdOtzar,
+            Name = "Otzar HaHochma",
+            Domains = OtzarDomains,
+            EnabledByDefault = false,
+            EnabledOnUpgrade = false,
+            IsService = true,
+            Title = "Otzar HaHochma",
+            Icon = "🏛️",
+            Description = "Biblioteca digital Otzar HaHochma Online (tablet.otzar.org).",
+            OpenUrl = "https://tablet.otzar.org/"
+        },
+        new PresetDefinition
+        {
+            Id = IdHebcal,
+            Name = "Hebcal",
+            Domains = HebcalDomains,
+            EnabledByDefault = false,
+            EnabledOnUpgrade = false,
+            IsService = true,
+            Title = "Hebcal",
+            Icon = "🗓️",
+            Description = "Calendario hebreo, parashá y zmanim (cero fotos, sin publicidad).",
+            OpenUrl = "https://www.hebcal.com/"
+        },
+        new PresetDefinition
+        {
+            Id = IdMyZmanim,
+            Name = "MyZmanim",
+            Domains = MyZmanimDomains,
+            EnabledByDefault = false,
+            EnabledOnUpgrade = false,
+            IsService = true,
+            Title = "MyZmanim",
+            Icon = "🌅",
+            Description = "Horarios halájicos exactos por ciudad (cero fotos).",
+            OpenUrl = "https://www.myzmanim.com/"
         },
         new PresetDefinition
         {
@@ -751,6 +1010,20 @@ public static class Presets
         },
         new PresetDefinition
         {
+            Id = IdJdn,
+            Name = "jdn.co.il",
+            Domains = JdnDomains,
+            EnabledByDefault = false,
+            EnabledOnUpgrade = false,
+            IsService = true,
+            Title = "jdn.co.il",
+            Icon = "🗞️",
+            Description = "Noticias haredíes JDN (jdn.co.il), con sus fotos propias.",
+            Notice = "Sin redes de publicidad (advertising.jdn.co.il / Clicka) ni incrustados de redes sociales.",
+            OpenUrl = "https://www.jdn.co.il/"
+        },
+        new PresetDefinition
+        {
             Id = IdWebCommons,
             Name = "Recursos web comunes (fuentes y librerías)",
             Domains = WebCommonsDomains,
@@ -778,13 +1051,45 @@ public static class Presets
             Domains = MercadoPagoDomains,
             EnabledOnUpgrade = true,
             LegacyNames = new[] { "Mercado Pago" },
-            LegacyDomains = new[] { "*.mercadopago.com.ar", "*.mercadolibre.com.ar", "*.mlstatic.com", "*.mercadopago.com" },
+            LegacyDomains = new[]
+            {
+                "*.mercadopago.com.ar", "*.mercadolibre.com.ar", "*.mlstatic.com", "*.mercadopago.com",
+                "mercadolibre.com.ar", "www.mercadolibre.com"
+            },
             IsService = true,
             Title = "Mercado Pago",
             Icon = "💳",
-            Description = "Pagos y cuenta de Mercado Pago (Argentina).",
-            Notice = "Incluye dominios de inicio de sesión y CDN de Mercado Libre. Mercado Play (películas/series) queda bloqueado a propósito.",
+            Description = "Pagos y cuenta de Mercado Pago (Argentina), sin abrir Mercado Libre.",
+            Notice = "Mercado Libre (mercadolibre.com.ar) y Mercado Play quedan cerrados a propósito; solo se permite el endpoint de inicio de sesión (=www.mercadolibre.com) y API.",
             OpenUrl = "https://www.mercadopago.com.ar/"
+        },
+        new PresetDefinition
+        {
+            Id = IdArca,
+            Name = "ARCA (Clave Fiscal)",
+            Domains = ArcaDomains,
+            EnabledByDefault = false,
+            EnabledOnUpgrade = false,
+            IsService = true,
+            Title = "ARCA (Clave Fiscal)",
+            Icon = "🧾",
+            Description = "Ingreso con Clave Fiscal, monotributo y facturación electrónica (ARCA/AFIP).",
+            Notice = "No abre la portada de noticias www.arca.gob.ar (para evitar banners con fotos). Si algún servicio específico falta, el tutor puede verlo en «Bloqueados recientes».",
+            OpenUrl = "https://auth.afip.gob.ar/contribuyente_/login.xhtml"
+        },
+        new PresetDefinition
+        {
+            Id = IdMiArgentina,
+            Name = "Mi Argentina (trámites)",
+            Domains = MiArgentinaDomains,
+            EnabledByDefault = false,
+            EnabledOnUpgrade = false,
+            IsService = true,
+            Title = "Mi Argentina",
+            Icon = "🪪",
+            Description = "Portal personal de trámites y credenciales digitales (mi.argentina.gob.ar).",
+            Notice = "No abre www.argentina.gob.ar (portada estatal con noticias y fotos de personas): solo el login y el panel personal.",
+            OpenUrl = "https://mi.argentina.gob.ar/"
         },
     };
 
@@ -835,6 +1140,12 @@ public static class Presets
         ("wizzo.media", "Seguimiento de kore.co.il (Wizzo): no hace falta."),
         ("wizzo.co.il", "Promociones/seguimiento de kore.co.il (Wizzo): no hace falta."),
         ("ramzi.co.il", "Seguimiento en kore.co.il: no hace falta."),
+        ("advertising.jdn.co.il", "Publicidad de jdn.co.il: no hace falta."),
+        ("mercadolibre.com.ar", "Mercado Libre (marketplace con fotos de productos): cerrado a propósito. Mercado Pago funciona sin abrir Mercado Libre."),
+        ("www.zoom.com", "Portada publicitaria de Zoom (con muchas fotos): no hace falta. Usá el botón «Abrir» de Zoom (app.zoom.us/wc) o la app de escritorio."),
+        ("chat.sefaria.org", "Asistente de IA de Sefaria: excluido a propósito (Sefaria textos funciona sin esto)."),
+        ("www.argentina.gob.ar", "Portada estatal con noticias y fotos de personas: excluida a propósito. Mi Argentina (trámites) entra por mi.argentina.gob.ar."),
+        ("www.arca.gob.ar", "Portada de ARCA con banners: excluida a propósito. Entrá directo con Clave Fiscal (auth.afip.gob.ar)."),
         ("maps.google.com", "Google Maps: no está incluido."),
         ("maps.googleapis.com", "Mapas y Street View: no está incluido."),
         ("maps.gstatic.com", "Mapas: no está incluido."),

@@ -274,15 +274,72 @@ public class PresetSyncTests
         Assert.True(cfg.IsAllowed("translate.google.com"));
         Assert.False(cfg.IsAllowed("www-youtube-com.translate.goog"));
 
-        // 4) Mercado Pago ahora permite el login por www.mercadolibre.com pero bloquea Mercado Play
+        // 4) Mercado Pago ahora permite el login por www.mercadolibre.com pero cierra mercadolibre.com.ar y Mercado Play
         Assert.True(cfg.IsAllowed("www.mercadolibre.com"));
         Assert.True(cfg.IsAllowed("api.mercadolibre.com"));
+        Assert.False(cfg.IsAllowed("mercadolibre.com.ar"));
+        Assert.False(cfg.IsAllowed("www.mercadolibre.com.ar"));
         Assert.False(cfg.IsAllowed("play.mercadolibre.com.ar"));
+        Assert.DoesNotContain(cfg.Packs, p => !p.BuiltIn && p.Domains.Contains("mercadolibre.com.ar"));
 
         // 5) Los servicios nuevos se agregan desactivados en actualizaciones
         Assert.False(Pack(cfg, Presets.IdGoogleDocs).Enabled);
         Assert.False(Pack(cfg, Presets.IdGoogleKeep).Enabled);
+        Assert.False(Pack(cfg, Presets.IdGoogleCalendar).Enabled);
+        Assert.False(Pack(cfg, Presets.IdGoogleContacts).Enabled);
         Assert.False(Pack(cfg, Presets.IdGoogleMeet).Enabled);
+        Assert.False(Pack(cfg, Presets.IdZoom).Enabled);
+        Assert.False(Pack(cfg, Presets.IdSefaria).Enabled);
+        Assert.False(Pack(cfg, Presets.IdHebrewBooks).Enabled);
+        Assert.False(Pack(cfg, Presets.IdAlHaTorah).Enabled);
+        Assert.False(Pack(cfg, Presets.IdKolHalashon).Enabled);
+        Assert.False(Pack(cfg, Presets.IdOtzar).Enabled);
+        Assert.False(Pack(cfg, Presets.IdHebcal).Enabled);
+        Assert.False(Pack(cfg, Presets.IdMyZmanim).Enabled);
         Assert.False(Pack(cfg, Presets.IdKore).Enabled);
+        Assert.False(Pack(cfg, Presets.IdJdn).Enabled);
+        Assert.False(Pack(cfg, Presets.IdArca).Enabled);
+        Assert.False(Pack(cfg, Presets.IdMiArgentina).Enabled);
+    }
+
+    [Fact]
+    public void UpgradeFromV062_RemovesMercadoLibreComArCleanly_AndAddsNewServicesDisabled()
+    {
+        string v062Json = """
+        {
+          "version": 2,
+          "failClosed": true,
+          "learningMode": true,
+          "packs": [
+            { "id": "system", "name": "Esenciales del sistema", "enabled": true, "builtIn": true, "domains": [ "time.windows.com" ] },
+            { "id": "kosher-block", "name": "Bloqueo fijo: buscador de Google y Gemini", "enabled": true, "builtIn": true, "blocks": true,
+              "domains": [ "=google.com", "www.google.com", "play.mercadolibre.com.ar" ] },
+            { "id": "mercadopago", "name": "Mercado Pago", "enabled": true, "builtIn": true,
+              "domains": [ "mercadopago.com.ar", "mercadopago.com", "www.mercadolibre.com", "api.mercadolibre.com", "mercadolibre.com.ar", "mlstatic.com" ] }
+          ]
+        }
+        """;
+
+        var cfg = WhitelistConfig.FromJson(v062Json);
+        Assert.True(PresetSync.Apply(cfg));
+
+        // mercadolibre.com.ar se elimina limpiamente sin pasar a Personalizados
+        Assert.False(cfg.IsAllowed("mercadolibre.com.ar"));
+        Assert.False(cfg.IsAllowed("www.mercadolibre.com.ar"));
+        Assert.DoesNotContain(cfg.Packs, p => !p.BuiltIn && p.Domains.Contains("mercadolibre.com.ar"));
+        Assert.DoesNotContain(cfg.Packs, p => !p.BuiltIn && p.Domains.Contains("www.mercadolibre.com"));
+
+        // Mercado Pago sigue operativo
+        Assert.True(cfg.IsAllowed("www.mercadopago.com.ar"));
+        Assert.True(cfg.IsAllowed("www.mercadolibre.com"));
+        Assert.True(cfg.IsAllowed("api.mercadolibre.com"));
+        Assert.False(cfg.IsAllowed("sub.www.mercadolibre.com"));
+
+        // Nuevos servicios quedan desactivados
+        Assert.False(Pack(cfg, Presets.IdZoom).Enabled);
+        Assert.False(Pack(cfg, Presets.IdSefaria).Enabled);
+        Assert.False(Pack(cfg, Presets.IdJdn).Enabled);
+        Assert.False(Pack(cfg, Presets.IdArca).Enabled);
+        Assert.False(Pack(cfg, Presets.IdMiArgentina).Enabled);
     }
 }

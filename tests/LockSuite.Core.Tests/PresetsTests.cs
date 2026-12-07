@@ -37,14 +37,18 @@ public class PresetsTests
     }
 
     [Fact]
-    public void Catalog_ServiceCardsAreTheTwelveRequestedServices()
+    public void Catalog_ServiceCardsAreTheTwentyFiveRequestedServices()
     {
         var services = Presets.Catalog.Where(d => d.IsService).Select(d => d.Id).ToList();
         Assert.Equal(new[]
         {
             Presets.IdGmail, Presets.IdGoogleChat, Presets.IdGoogleDrive, Presets.IdGoogleDocs,
-            Presets.IdGooglePhotos, Presets.IdGoogleKeep, Presets.IdGoogleMeet, Presets.IdGoogleTranslate,
-            Presets.IdProg, Presets.IdMitmachim, Presets.IdKore, Presets.IdMercadoPago
+            Presets.IdGooglePhotos, Presets.IdGoogleKeep, Presets.IdGoogleCalendar, Presets.IdGoogleContacts,
+            Presets.IdGoogleMeet, Presets.IdGoogleTranslate, Presets.IdZoom,
+            Presets.IdSefaria, Presets.IdHebrewBooks, Presets.IdAlHaTorah, Presets.IdKolHalashon,
+            Presets.IdOtzar, Presets.IdHebcal, Presets.IdMyZmanim,
+            Presets.IdProg, Presets.IdMitmachim, Presets.IdKore, Presets.IdJdn,
+            Presets.IdMercadoPago, Presets.IdArca, Presets.IdMiArgentina
         }, services);
 
         foreach (var def in Presets.Catalog.Where(d => d.IsService))
@@ -62,11 +66,28 @@ public class PresetsTests
         Assert.False(cfg.IsAllowed("meet.google.com"));
         Assert.False(cfg.IsAllowed("translate.google.com"));
         Assert.False(cfg.IsAllowed("www.kore.co.il"));
-        Assert.False(cfg.Packs.Single(p => p.Id == Presets.IdGoogleDocs).Enabled);
-        Assert.False(cfg.Packs.Single(p => p.Id == Presets.IdGoogleKeep).Enabled);
-        Assert.False(cfg.Packs.Single(p => p.Id == Presets.IdGoogleMeet).Enabled);
-        Assert.False(cfg.Packs.Single(p => p.Id == Presets.IdGoogleTranslate).Enabled);
-        Assert.False(cfg.Packs.Single(p => p.Id == Presets.IdKore).Enabled);
+        Assert.False(cfg.IsAllowed("www.jdn.co.il"));
+        Assert.False(cfg.IsAllowed("app.zoom.us"));
+        Assert.False(cfg.IsAllowed("www.sefaria.org"));
+        Assert.False(cfg.IsAllowed("hebrewbooks.org"));
+        Assert.False(cfg.IsAllowed("alhatorah.org"));
+        Assert.False(cfg.IsAllowed("www.kolhalashon.com"));
+        Assert.False(cfg.IsAllowed("tablet.otzar.org"));
+        Assert.False(cfg.IsAllowed("hebcal.com"));
+        Assert.False(cfg.IsAllowed("www.myzmanim.com"));
+        Assert.False(cfg.IsAllowed("auth.afip.gob.ar"));
+        Assert.False(cfg.IsAllowed("mi.argentina.gob.ar"));
+
+        string[] optionalIds =
+        {
+            Presets.IdGoogleDocs, Presets.IdGoogleKeep, Presets.IdGoogleCalendar, Presets.IdGoogleContacts,
+            Presets.IdGoogleMeet, Presets.IdGoogleTranslate, Presets.IdZoom,
+            Presets.IdSefaria, Presets.IdHebrewBooks, Presets.IdAlHaTorah, Presets.IdKolHalashon,
+            Presets.IdOtzar, Presets.IdHebcal, Presets.IdMyZmanim,
+            Presets.IdKore, Presets.IdJdn, Presets.IdArca, Presets.IdMiArgentina
+        };
+        foreach (var id in optionalIds)
+            Assert.False(cfg.Packs.Single(p => p.Id == id).Enabled, id);
     }
 
     [Fact]
@@ -109,8 +130,12 @@ public class PresetsTests
         "maps.google.com", "random.scf.usercontent.google.com", "usercontent.google.com",
         "blogger.googleusercontent.com", "webcache.googleusercontent.com", "storage.googleapis.com",
         "firebasestorage.googleapis.com", "workspace.google.com",
-        // Streaming en Mercado Libre y publicidad/tracking de kore.co.il
+        // Streaming y marketplace Mercado Libre, publicidad/tracking y portadas no kosher
         "play.mercadolibre.com.ar", "play.mercadolibre.com",
+        "mercadolibre.com.ar", "www.mercadolibre.com.ar", "listado.mercadolibre.com.ar", "articulo.mercadolibre.com.ar",
+        "www.zoom.com", "zoom.com",
+        "www.argentina.gob.ar", "www.arca.gob.ar", "www.afip.gob.ar", "www.anses.gob.ar",
+        "chat.sefaria.org", "advertising.jdn.co.il", "web.whatsapp.com",
         "ads.kore.co.il", "ext.kore.co.il", "lp.kore.co.il",
         "ultra.clicka1.co.il", "clicka1.co.il", "radar.wizzo.media", "api.reader.wizzo.co.il", "ramzi.co.il",
         // GIFs, redes, publicidad
@@ -141,7 +166,8 @@ public class PresetsTests
 
         var allow = Presets.Catalog
             .Where(d => d.Id is Presets.IdGmail or Presets.IdGoogleChat or Presets.IdGoogleDrive or Presets.IdGoogleDocs
-                             or Presets.IdGooglePhotos or Presets.IdGoogleKeep or Presets.IdGoogleMeet or Presets.IdGoogleTranslate)
+                             or Presets.IdGooglePhotos or Presets.IdGoogleKeep or Presets.IdGoogleCalendar
+                             or Presets.IdGoogleContacts or Presets.IdGoogleMeet or Presets.IdGoogleTranslate)
             .SelectMany(d => d.Domains);
         Assert.False(DomainMatcher.IsAllowed(allow, host), $"'{host}' no deberia estar en ninguna lista de Google");
     }
@@ -356,18 +382,150 @@ public class PresetsTests
     }
 
     [Theory]
+    [InlineData("calendar.google.com")]
+    [InlineData("calendar-pa.googleapis.com")]
+    [InlineData("calendarsync-pa.googleapis.com")]
+    [InlineData("tasks.google.com")]
+    [InlineData("tasks-pa.googleapis.com")]
+    [InlineData("contacts.google.com")]
+    [InlineData("0.client-channel.google.com")]
+    [InlineData("accounts.google.com")]
+    public void Calendar_AllowsWhatItNeeds(string host)
+        => Assert.True(ConfigWith(Presets.IdGoogleCalendar).IsAllowed(host), host);
+
+    [Theory]
+    [InlineData("contacts.google.com")]
+    [InlineData("contacts.googleapis.com")]
+    [InlineData("people.googleapis.com")]
+    [InlineData("lh3.google.com")]
+    [InlineData("lh3.googleusercontent.com")]
+    [InlineData("accounts.google.com")]
+    public void Contacts_AllowsWhatItNeeds(string host)
+        => Assert.True(ConfigWith(Presets.IdGoogleContacts).IsAllowed(host), host);
+
+    [Theory]
+    [InlineData("app.zoom.us")]
+    [InlineData("us02web.zoom.us")]
+    [InlineData("st1.zoom.us")]
+    [InlineData("zoom.us")]
+    [InlineData("zoomapp.cloud")]
+    [InlineData("hcaptcha.com")]
+    public void Zoom_AllowsClient_AndBlocksMarketingHomepage(string host)
+    {
+        var cfg = ConfigWith(Presets.IdZoom);
+        Assert.True(cfg.IsAllowed(host), host);
+        Assert.False(cfg.IsAllowed("www.zoom.com"));
+        Assert.False(cfg.IsAllowed("zoom.com"));
+    }
+
+    [Theory]
+    [InlineData("sefaria.org")]
+    [InlineData("www.sefaria.org")]
+    [InlineData("sefaria.org.il")]
+    [InlineData("www.sefaria.org.il")]
+    [InlineData("use.typekit.net")]
+    [InlineData("p.typekit.net")]
+    [InlineData("fonts.googleapis.com")]
+    [InlineData("fonts.gstatic.com")]
+    public void Sefaria_AllowsTexts_AndBlocksAiChat(string host)
+    {
+        var cfg = ConfigWith(Presets.IdSefaria);
+        Assert.True(cfg.IsAllowed(host), host);
+        Assert.False(cfg.IsAllowed("chat.sefaria.org"));
+        Assert.False(cfg.IsAllowed("www.googletagmanager.com"));
+    }
+
+    [Fact]
+    public void HebrewBooks_AlHaTorah_KolHalashon_Otzar_Hebcal_MyZmanim_AllowWhatTheyNeed()
+    {
+        var hb = ConfigWith(Presets.IdHebrewBooks);
+        Assert.True(hb.IsAllowed("hebrewbooks.org"));
+        Assert.True(hb.IsAllowed("beta.hebrewbooks.org"));
+        Assert.True(hb.IsAllowed("download.hebrewbooks.org"));
+
+        var al = ConfigWith(Presets.IdAlHaTorah);
+        Assert.True(al.IsAllowed("alhatorah.org"));
+        Assert.True(al.IsAllowed("mg.alhatorah.org"));
+        Assert.True(al.IsAllowed("users.alhatorah.org"));
+
+        var kh = ConfigWith(Presets.IdKolHalashon);
+        Assert.True(kh.IsAllowed("www.kolhalashon.com"));
+        Assert.True(kh.IsAllowed("www2.kolhalashon.com"));
+        Assert.True(kh.IsAllowed("media-cdn.kolhalashon.com"));
+        Assert.True(kh.IsAllowed("js.nagich.co.il"));
+
+        var otzar = ConfigWith(Presets.IdOtzar);
+        Assert.True(otzar.IsAllowed("tablet.otzar.org"));
+        Assert.True(otzar.IsAllowed("www.otzar.org"));
+
+        var hebcal = ConfigWith(Presets.IdHebcal);
+        Assert.True(hebcal.IsAllowed("www.hebcal.com"));
+        Assert.False(hebcal.IsAllowed("pagead2.googlesyndication.com"));
+
+        var zmanim = ConfigWith(Presets.IdMyZmanim);
+        Assert.True(zmanim.IsAllowed("www.myzmanim.com"));
+        Assert.False(zmanim.IsAllowed("static.cloudflareinsights.com"));
+    }
+
+    [Theory]
+    [InlineData("jdn.co.il")]
+    [InlineData("www.jdn.co.il")]
+    [InlineData("cdn.jsdelivr.net")]
+    [InlineData("challenges.cloudflare.com")]
+    public void Jdn_AllowsNews_AndBlocksAdsAndSocial(string host)
+    {
+        var cfg = ConfigWith(Presets.IdJdn);
+        Assert.True(cfg.IsAllowed(host), host);
+        Assert.False(cfg.IsAllowed("advertising.jdn.co.il"));
+        Assert.False(cfg.IsAllowed("ultra.clicka1.co.il"));
+        Assert.False(cfg.IsAllowed("x.com"));
+        Assert.False(cfg.IsAllowed("t.me"));
+    }
+
+    [Theory]
+    [InlineData("auth.afip.gob.ar")]
+    [InlineData("auth.arca.gob.ar")]
+    [InlineData("serviciosweb.afip.gob.ar")]
+    [InlineData("servicioscf.afip.gob.ar")]
+    [InlineData("portalcf.cloud.arca.gob.ar")]
+    [InlineData("monotributo.afip.gob.ar")]
+    public void Arca_AllowsClaveFiscal_AndBlocksPublicHomepage(string host)
+    {
+        var cfg = ConfigWith(Presets.IdArca);
+        Assert.True(cfg.IsAllowed(host), host);
+        Assert.False(cfg.IsAllowed("www.arca.gob.ar"));
+        Assert.False(cfg.IsAllowed("www.afip.gob.ar"));
+    }
+
+    [Theory]
+    [InlineData("mi.argentina.gob.ar")]
+    [InlineData("id.argentina.gob.ar")]
+    [InlineData("api.argentina.gob.ar")]
+    [InlineData("cdn.argentina.gob.ar")]
+    [InlineData("mapa-ign.argentina.gob.ar")]
+    public void MiArgentina_AllowsPortal_AndBlocksPublicHomepage(string host)
+    {
+        var cfg = ConfigWith(Presets.IdMiArgentina);
+        Assert.True(cfg.IsAllowed(host), host);
+        Assert.False(cfg.IsAllowed("www.argentina.gob.ar"));
+    }
+
+    [Theory]
     [InlineData("www.mercadopago.com.ar")]
     [InlineData("mercadopago.com")]
     [InlineData("www.mercadolibre.com")]
     [InlineData("api.mercadolibre.com")]
-    [InlineData("melidata.mercadolibre.com.ar")]
     [InlineData("http2.mlstatic.com")]
-    public void MercadoPago_AllowsLoginAndApi_AndBlocksMercadoPlay(string host)
+    public void MercadoPago_AllowsLoginAndApi_AndBlocksMercadoLibreAndMercadoPlay(string host)
     {
         var cfg = ConfigWith(Presets.IdMercadoPago);
         Assert.True(cfg.IsAllowed(host), host);
+        Assert.False(cfg.IsAllowed("mercadolibre.com.ar"));
+        Assert.False(cfg.IsAllowed("www.mercadolibre.com.ar"));
+        Assert.False(cfg.IsAllowed("listado.mercadolibre.com.ar"));
         Assert.False(cfg.IsAllowed("play.mercadolibre.com.ar"));
         Assert.False(cfg.IsAllowed("play.mercadolibre.com"));
+        Assert.False(cfg.IsAllowed("sub.www.mercadolibre.com"));
     }
 
     [Fact]
