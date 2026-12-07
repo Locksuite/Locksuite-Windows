@@ -229,4 +229,60 @@ public class PresetSyncTests
         PresetSync.Apply(cfg2);
         Assert.NotNull(cfg2.Packs.Single(p => p.Name == "X").Domains);
     }
+
+    [Fact]
+    public void UpgradeFromV061_DropsBroadUsercontentAndLegacyTranslateBlock_AndAddsNewServicesDisabled()
+    {
+        // Simula una config guardada por v0.6.1:
+        //  - kosher-block contenia "translate.google.com"
+        //  - gmail / google-drive / google-photos contenian "usercontent.google.com" entero
+        string v061Json = """
+        {
+          "version": 2,
+          "failClosed": true,
+          "learningMode": true,
+          "packs": [
+            { "id": "system", "name": "Esenciales del sistema", "enabled": true, "builtIn": true, "domains": [ "time.windows.com" ] },
+            { "id": "kosher-block", "name": "Bloqueo fijo: buscador de Google y Gemini", "enabled": true, "builtIn": true, "blocks": true,
+              "domains": [ "=google.com", "www.google.com", "translate.google.com" ] },
+            { "id": "gmail", "name": "Gmail", "enabled": true, "builtIn": true, "domains": [ "mail.google.com", "usercontent.google.com" ] },
+            { "id": "google-drive", "name": "Google Drive", "enabled": true, "builtIn": true, "domains": [ "drive.google.com", "usercontent.google.com" ] },
+            { "id": "google-photos", "name": "Google Fotos", "enabled": true, "builtIn": true, "domains": [ "photos.google.com", "usercontent.google.com" ] },
+            { "id": "mercadopago", "name": "Mercado Pago", "enabled": true, "builtIn": true, "domains": [ "mercadopago.com.ar", "mercadopago.com", "mercadolibre.com.ar", "mlstatic.com" ] }
+          ]
+        }
+        """;
+
+        var cfg = WhitelistConfig.FromJson(v061Json);
+        Assert.True(PresetSync.Apply(cfg));
+
+        // 1) "usercontent.google.com" no pasa a Personalizados ni queda abierto entero
+        Assert.False(cfg.IsAllowed("random.scf.usercontent.google.com"));
+        Assert.DoesNotContain(cfg.Packs, p => !p.BuiltIn && p.Domains.Contains("usercontent.google.com"));
+        Assert.True(cfg.IsAllowed("drive.usercontent.google.com"));
+        Assert.True(cfg.IsAllowed("photos.fife.usercontent.google.com"));
+
+        // 2) "translate.google.com" sale de kosher-block, pero sigue bloqueado hasta activar el boton
+        var kosher = Pack(cfg, Presets.IdKosherBlock);
+        Assert.DoesNotContain("translate.google.com", kosher.Domains);
+        Assert.Contains("translate.goog", kosher.Domains);
+        Assert.Contains("play.mercadolibre.com.ar", kosher.Domains);
+        Assert.False(cfg.IsAllowed("translate.google.com"));
+
+        // 3) Si el tutor activa Google Traductor, funciona sin abrir el proxy *.translate.goog
+        Pack(cfg, Presets.IdGoogleTranslate).Enabled = true;
+        Assert.True(cfg.IsAllowed("translate.google.com"));
+        Assert.False(cfg.IsAllowed("www-youtube-com.translate.goog"));
+
+        // 4) Mercado Pago ahora permite el login por www.mercadolibre.com pero bloquea Mercado Play
+        Assert.True(cfg.IsAllowed("www.mercadolibre.com"));
+        Assert.True(cfg.IsAllowed("api.mercadolibre.com"));
+        Assert.False(cfg.IsAllowed("play.mercadolibre.com.ar"));
+
+        // 5) Los servicios nuevos se agregan desactivados en actualizaciones
+        Assert.False(Pack(cfg, Presets.IdGoogleDocs).Enabled);
+        Assert.False(Pack(cfg, Presets.IdGoogleKeep).Enabled);
+        Assert.False(Pack(cfg, Presets.IdGoogleMeet).Enabled);
+        Assert.False(Pack(cfg, Presets.IdKore).Enabled);
+    }
 }

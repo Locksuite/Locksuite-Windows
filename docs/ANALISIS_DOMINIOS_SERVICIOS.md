@@ -48,9 +48,10 @@ LockSuite filtra por **nombre de host** (DNS local + WFP). No ve la ruta de la U
 | `www.googleapis.com`, `content.googleapis.com`, `oauth2.googleapis.com`, `oauthaccountmanager.googleapis.com` | APIs (Drive, tokens, proxy de gapi) | Oficial |
 | `www.gstatic.com`, `ssl.gstatic.com`, `fonts.gstatic.com`, `fonts.googleapis.com` | Scripts, íconos, fuentes (Google Sans, emojis) | Captura + oficial |
 | `lh*.googleusercontent.com` | Fotos de perfil e imágenes alojadas por Google (`lh3`, `lh4`, `lh5`, `lh6`, `lh7-rt`, …) | Oficial + Gemini list |
-| `usercontent.google.com` (y subdominios) | Dominio nuevo de contenido de usuario: `drive.usercontent.google.com` (descargas), `photos.fife.usercontent.google.com` (imágenes de Fotos) | Captura (Presentación pública) + oficial + Netify |
 
-**Excluidos a propósito de la base** (y de todos los paquetes): `www.google.com`, `google.com`, `play.google.com` (tienda Play; Google lo usa para estadísticas — bloquearlo no rompe nada), `csp.withgoogle.com` (reportes), `ogads-pa.clients6.google.com` (promociones), `gstatic.com`/`googleapis.com`/`googleusercontent.com` enteros.
+> **Actualización 2026-12-06 (v0.6.2):** se retiró `usercontent.google.com` entero de `GoogleCore` (ahora vive en `LegacyDomains` para migración limpia) y se acotó a los subdominios reales de cada app: `drive.usercontent.google.com` en Drive/Docs y `fife.usercontent.google.com` en Fotos. Además se sumaron a `KosherBlockDomains` los backends `geminiweb-pa.*` y `alkalicore-pa.*` (que vivían bajo `clients6.google.com`), el proxy web de Traductor (`translate.goog`, `translate.googleusercontent.com`) y Mercado Play (`play.mercadolibre.com.ar`, `play.mercadolibre.com`).
+
+**Excluidos a propósito de la base** (y de todos los paquetes): `www.google.com`, `google.com`, `play.google.com` (tienda Play; Google lo usa para estadísticas — bloquearlo no rompe nada), `csp.withgoogle.com` (reportes), `ogads-pa.clients6.google.com` (promociones), `gstatic.com`/`googleapis.com`/`googleusercontent.com`/`usercontent.google.com` enteros.
 
 ## 5. Gmail
 
@@ -156,6 +157,17 @@ Por qué hace falta aunque las listas no incluyan `google.com`: los paquetes de 
 | `www.google.com/recaptcha` + `www.gstatic.com/recaptcha` | reCAPTCHA del **registro** de usuarios nuevos | ❌ (`www.google.com` es el buscador). Entrar con cuenta existente funciona; registrarse: "Ingresar con Google" o desde otro equipo |
 
 Además, mitmachim tiene un botón "Buscar en Google" (`www.google.co.il/search?q=site:mitmachim.top…`): queda bloqueado a propósito; el buscador propio del foro funciona.
+
+## 10b. Servicios agregados y auditoría 2026-12-06 (v0.6.2)
+
+- **kore.co.il (Kol Rega, capturado en navegador):** política editorial haredí estricta (cero fotos de mujeres). Se habilitan `=kore.co.il`, `www.kore.co.il`, `media.kore.co.il` (fotos), `video.kore.co.il` (videos propios), `colbass.com` (audio de artículos), `cdn.plyr.io`, `cdn.jsdelivr.net` (dayjs) y `challenges.cloudflare.com`. Excluidos: `ads.kore.co.il`, `ext.kore.co.il`, `lp.kore.co.il`, `clicka1.co.il`, `wizzo.media`, `wizzo.co.il`, `ramzi.co.il`, GA/GTM.
+- **Google Docs (`google-docs`):** tarjeta independiente (`https://docs.google.com/document/u/0/`) para Documentos, Hojas, Presentaciones y Formularios sin abrir `drive.google.com`.
+- **Google Keep (`google-keep`):** tarjeta independiente (`https://keep.google.com/u/0/`) con `keep.google.com`, `notes-pa.googleapis.com`, `content-keep.googleapis.com`, `client-channel.google.com`, `contacts.google.com` y `lh*.google.com`.
+- **Google Meet (`google-meet`):** `OpenUrl = https://meet.google.com/landing` (evita la redirección de `meet.google.com` a `workspace.google.com`). Incluye `meet.google.com`, `meetings.googleapis.com`, `meet.turns.goog`, `workspace.turns.goog`, `stun*.l.google.com`, `client-channel.google.com`, `calendar.google.com`, `contacts.google.com`. `DnsResolver.ShouldUseDirectIp` devuelve IP directa + regla WFP para `turns.goog` y `stun[0-9]*`/`turn[0-9]*` para que WebRTC UDP/TURN funcione con `SniProxy` activo.
+- **Google Traductor (`google-translate`):** `translate.google.com` (texto, diccionario y audio TTS verificados en navegador), `translate.googleapis.com`, `translate-pa.googleapis.com`. Se quitó `translate.google.com` de `KosherBlockDomains` (agregado a `LegacyDomains` para upgrade limpio) y se bloquearon `translate.goog` y `translate.googleusercontent.com` para impedir el uso de la pestaña "Sitios web" como proxy.
+- **Google Fotos (`google-photos`):** reforzado con `fife.usercontent.google.com`, `photoslibrary.googleapis.com`, `ap*.googleusercontent.com` y `lh*.google.com`. Se confirmó que `https://photos.google.com/` sin sesión redirige a `www.google.com/photos/about/`, por lo que se mantiene `OpenUrl = https://photos.google.com/login`.
+- **Mercado Pago (`mercadopago`):** ahora tarjeta `IsService = true` (`https://www.mercadopago.com.ar/`). Se sumaron `www.mercadolibre.com` (inicio de sesión `/jms/mla/lgz/login`) y `api.mercadolibre.com`, y se bloquearon `play.mercadolibre.com.ar` y `play.mercadolibre.com` (Mercado Play) en `KosherBlockDomains`.
+- **Google Localizador (Find Hub / Encontrar mi dispositivo) — NO incluido por diseño:** tanto `android.com/find` como `myaccount.google.com/find-your-phone` redirigen a `www.google.com/android/find` (`find.google.com` no existe). Al vivir bajo el mismo host `www.google.com` que el buscador de Google, habilitarlo abriría todo Google Search, lo cual rompe el principio kosher sin inspección HTTPS/MITM.
 
 ## 11. Riesgos residuales y límites conocidos (honestos)
 

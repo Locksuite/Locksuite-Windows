@@ -219,4 +219,24 @@ public class DnsPacketTests
         var parsed = DnsPacket.Parse(malformed, malformed.Length);
         Assert.True(parsed == null || string.IsNullOrEmpty(parsed.QuestionName));
     }
+
+    [Theory]
+    [InlineData("stun.l.google.com", true)]
+    [InlineData("stun1.l.google.com", true)]
+    [InlineData("stun4.l.google.com", true)]
+    [InlineData("turn.example.com", true)]
+    [InlineData("turn2.example.com", true)]
+    [InlineData("meet.turns.goog", true)]
+    [InlineData("workspace.turns.goog", true)]
+    [InlineData("imap.gmail.com", true)]
+    [InlineData("time.windows.com", true)]
+    [InlineData("meet.google.com", false)]
+    [InlineData("mail.google.com", false)]
+    [InlineData("translate.google.com", false)]
+    [InlineData("stunts.example.com", false)]
+    [InlineData("turnip.example.com", false)]
+    public void ShouldUseDirectIp_HandlesMeetWebRtcStunAndTurnWithoutBypassingWebHosts(string domain, bool expected)
+    {
+        Assert.Equal(expected, DnsResolver.ShouldUseDirectIp(domain));
+    }
 }

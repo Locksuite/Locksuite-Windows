@@ -56,7 +56,8 @@ public sealed class DnsResolver : IDisposable
         "msftconnecttest.com",
         "msftncsi.com",
         "time.windows.com",
-        "ntp.org"
+        "ntp.org",
+        "turns.goog"
     };
 
     private static readonly HashSet<string> DirectFirstLabels = new(StringComparer.OrdinalIgnoreCase)
@@ -613,7 +614,22 @@ public sealed class DnsResolver : IDisposable
 
         int dot = h.IndexOf('.');
         string firstLabel = dot > 0 ? h[..dot] : h;
-        return DirectFirstLabels.Contains(firstLabel);
+        if (DirectFirstLabels.Contains(firstLabel))
+            return true;
+
+        // STUN/TURN numerados (ej. stun1.l.google.com .. stun4.l.google.com) para WebRTC de Meet
+        return StartsWithThenDigits(firstLabel, "stun") || StartsWithThenDigits(firstLabel, "turn");
+    }
+
+    private static bool StartsWithThenDigits(string label, string prefix)
+    {
+        if (label.Length <= prefix.Length || !label.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
+            return false;
+        for (int i = prefix.Length; i < label.Length; i++)
+        {
+            if (label[i] < '0' || label[i] > '9') return false;
+        }
+        return true;
     }
 
     public async Task<IReadOnlyList<IPAddress>> ResolveUpstreamIpsAsync(string hostname, CancellationToken token)

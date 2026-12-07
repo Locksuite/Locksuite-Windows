@@ -303,7 +303,7 @@
                                     BorderThickness="0" Cursor="Hand" Click="BtnAddDomain_Click"/>
                         </Grid>
 
-                        <!-- Tarjetas: Permitir Gmail / Google Chat / Google Drive / Google Fotos / prog.co.il / mitmachim.top -->
+                        <!-- Tarjetas de servicios con un clic (Google, comunidad y pagos) -->
                         <ItemsControl ItemsSource="{Binding ServicePacks}" Margin="0,0,-10,8">
                             <ItemsControl.ItemsPanel>
                                 <ItemsPanelTemplate>
@@ -680,11 +680,11 @@
 
                         <Border Background="White" CornerRadius="8" Padding="18" Margin="0,0,0,12" BorderBrush="#E2E8F0" BorderThickness="1">
                             <StackPanel>
-                                <TextBlock Text="¿Cómo entro a Gmail, Drive, Fotos o Chat?" FontSize="15" FontWeight="SemiBold" Foreground="#0F172A"/>
+                                <TextBlock Text="¿Cómo entro a Gmail, Drive, Docs, Fotos, Chat, Keep, Meet o Traductor?" FontSize="15" FontWeight="SemiBold" Foreground="#0F172A"/>
                                 <TextBlock Margin="0,6,0,0" FontSize="13" Foreground="#334155" TextWrapping="Wrap"
-                                           Text="Si el tutor los habilitó, usá los botones «Abrir» de «Lista Blanca» o estas direcciones: mail.google.com, drive.google.com/drive/my-drive, photos.google.com/login y chat.google.com/u/0/."/>
+                                           Text="Si el tutor los habilitó, usá los botones «Abrir» de «Lista Blanca» o estas direcciones: mail.google.com/mail/, drive.google.com/drive/my-drive, docs.google.com/document/u/0/, photos.google.com/login, chat.google.com/u/0/, keep.google.com/u/0/, meet.google.com/landing y translate.google.com."/>
                                 <TextBlock Margin="0,8,0,0" FontSize="13" Foreground="#334155" TextWrapping="Wrap"
-                                           Text="Las direcciones cortas (gmail.com, drive.google.com, photos.google.com) pasan por páginas publicitarias de Google que quedan bloqueadas mientras no hayas iniciado sesión. Una vez que iniciás sesión, funcionan normalmente."/>
+                                           Text="Las direcciones cortas (gmail.com, photos.google.com, meet.google.com) pasan por páginas publicitarias de Google que quedan bloqueadas mientras no hayas iniciado sesión. Una vez que iniciás sesión, funcionan normalmente."/>
                             </StackPanel>
                         </Border>
 

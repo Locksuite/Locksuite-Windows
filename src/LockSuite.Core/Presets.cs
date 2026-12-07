@@ -87,9 +87,14 @@ public static class Presets
     public const string IdGmail = "gmail";
     public const string IdGoogleChat = "google-chat";
     public const string IdGoogleDrive = "google-drive";
+    public const string IdGoogleDocs = "google-docs";
     public const string IdGooglePhotos = "google-photos";
+    public const string IdGoogleKeep = "google-keep";
+    public const string IdGoogleMeet = "google-meet";
+    public const string IdGoogleTranslate = "google-translate";
     public const string IdProg = "prog";
     public const string IdMitmachim = "mitmachim";
+    public const string IdKore = "kore";
     public const string IdMercadoPago = "mercadopago";
     public const string IdWindowsUpdate = "windows-update";
     public const string IdWebCommons = "web-commons";
@@ -303,8 +308,6 @@ public static class Presets
         "fonts.googleapis.com",
         // Fotos de perfil e imagenes alojadas por Google (lh3, lh4, lh5, lh6, lh7-rt, ...)
         "lh*.googleusercontent.com",
-        // Contenido de usuario en el dominio nuevo de Google (descargas de Drive, imagenes de Fotos)
-        "usercontent.google.com",
     };
 
     private static readonly string[] GmailDomains = Combine(GoogleCore, new[]
@@ -335,6 +338,7 @@ public static class Presets
     private static readonly string[] DriveDomains = Combine(GoogleCore, new[]
     {
         "drive.google.com",                        // incluye *.drive.google.com (reproduccion de videos de Drive)
+        "drive.usercontent.google.com",            // descargas y exportaciones de Drive/Docs
         "docs.google.com",                         // Documentos, Hojas, Presentaciones, Formularios (incluye *.docs.google.com)
         "sheets.google.com",                       // atajos que redirigen a docs.google.com
         "slides.google.com",
@@ -352,14 +356,65 @@ public static class Presets
         "contacts.google.com",                     // tarjetas de contacto y dialogo "Compartir"
     });
 
+    private static readonly string[] DocsDomains = Combine(GoogleCore, new[]
+    {
+        "docs.google.com",                         // Documentos, Hojas, Presentaciones, Formularios (incluye *.docs.google.com)
+        "sheets.google.com",
+        "slides.google.com",
+        "forms.google.com",
+        "spreadsheets.google.com",
+        "drive.usercontent.google.com",            // exportaciones PDF/DOCX y descargas
+        "drivefrontend-pa.googleapis.com",         // guardado y selector de archivos en Docs
+        "drive-thirdparty.googleusercontent.com",  // iconos de tipo de archivo
+        "*-docs.googleusercontent.com",            // exportaciones y descargas (doc-0s-1a-docs...)
+        "*-apidata.googleusercontent.com",         // descargas por API
+        "lh*.google.com",                          // miniaturas
+        "inputtools.google.com",                   // teclados y herramientas de escritura
+        "contacts.google.com",                     // dialogo "Compartir"
+    });
+
     private static readonly string[] PhotosDomains = Combine(GoogleCore, new[]
     {
         "photos.google.com",
         "photos.app.goo.gl",                       // enlaces para compartir albumes
+        "fife.usercontent.google.com",             // imagenes de Fotos (photos.fife.usercontent.google.com)
         "photosdata-pa.googleapis.com",
         "photos.googleapis.com",
         "photosfirstparty-pa.googleapis.com",
+        "photoslibrary.googleapis.com",
         "video-downloads.googleusercontent.com",   // descarga de videos
+        "ap*.googleusercontent.com",               // descargas de albumes y media (ap2.googleusercontent.com)
+        "lh*.google.com",                          // miniaturas
+    });
+
+    private static readonly string[] KeepDomains = Combine(GoogleCore, new[]
+    {
+        "keep.google.com",
+        "notes-pa.googleapis.com",                 // API de notas de Google Keep
+        "content-keep.googleapis.com",             // adjuntos y contenido de notas
+        "client-channel.google.com",               // sincronizacion en tiempo real
+        "contacts.google.com",                     // colaboradores al compartir notas
+        "lh*.google.com",                          // miniaturas y dibujos
+    });
+
+    private static readonly string[] MeetDomains = Combine(GoogleCore, new[]
+    {
+        "meet.google.com",                         // app web de Meet y stream.meet.google.com
+        "meetings.googleapis.com",                 // API de reuniones
+        "meet.turns.goog",                         // relays TURN/WebRTC (cuentas personales)
+        "workspace.turns.goog",                    // relays TURN/WebRTC (Google Workspace)
+        "stun*.l.google.com",                      // STUN para WebRTC (stun, stun1..4)
+        "client-channel.google.com",               // senalizacion en tiempo real
+        "calendar.google.com",                     // reuniones programadas en la portada de Meet
+        "contacts.google.com",                     // invitar participantes
+    });
+
+    private static readonly string[] TranslateDomains = Combine(GoogleCore, new[]
+    {
+        "translate.google.com",                    // texto, diccionario y audio TTS
+        "translate.googleapis.com",                // API auxiliar y traduccion de documentos
+        "translate-pa.googleapis.com",
+        "lh*.google.com",                          // avatar de cuenta
     });
 
     /// <summary>
@@ -388,7 +443,8 @@ public static class Presets
         "scholar.google.com",
         "videos.google.com",
         "shopping.google.com",
-        "translate.google.com",
+        "translate.goog",                          // proxy web de Google Traductor (*.translate.goog)
+        "translate.googleusercontent.com",         // proxy web heredado de Google Traductor
         "colab.research.google.com",
         "webcache.googleusercontent.com",
         "play.google.com",
@@ -396,6 +452,9 @@ public static class Presets
         "script.google.com",
         "sites.google.com",
         "storage.googleapis.com",
+        // Mercado Play (streaming de peliculas/series dentro de Mercado Libre)
+        "play.mercadolibre.com.ar",
+        "play.mercadolibre.com",
         // Gemini y otras IA de Google
         "gemini.google.com",
         "bard.google.com",
@@ -414,9 +473,13 @@ public static class Presets
         "*-aiplatform.googleapis.com",
         "robinfrontend-pa.googleapis.com",
         "robinfrontend-pa.clients6.google.com",
+        "geminiweb-pa.googleapis.com",
+        "geminiweb-pa.clients6.google.com",        // cliente web de Gemini
         "opa-pa.googleapis.com",
         "opa-pa.clients6.google.com",
         "aisandbox-pa.googleapis.com",
+        "alkalicore-pa.googleapis.com",
+        "alkalicore-pa.clients6.google.com",       // Google AI Studio
         "alkalimakersuite-pa.clients6.google.com",
         "appsgenaiserver-pa.clients6.google.com",  // Gemini dentro de Gmail, Documentos y Drive
         // Promociones de otros productos de Google dentro de las apps ("Proba Gemini", etc.)
@@ -429,6 +492,7 @@ public static class Presets
         "prod-progsite-s3.s3.eu-central-1.wasabisys.com",  // archivos del sitio (bucket propio)
         "s3.eu-central-003.backblazeb2.com",               // imagenes de secciones (bucket "prog-www")
         "challenges.cloudflare.com",                       // verificacion "Un momento..." de Cloudflare
+        "recaptcha.net",                                   // verificacion en el formulario de registro
         "code.jquery.com",                                 // jQuery: sin esto el sitio no funciona
         "cdnjs.cloudflare.com",                            // carruseles (Swiper, OwlCarousel)
         "cdn.jsdelivr.net",                                // estilos de carrusel y calendario hebreo
@@ -455,11 +519,25 @@ public static class Presets
         "www.gstatic.com",
     };
 
+    private static readonly string[] KoreDomains =
+    {
+        "=kore.co.il",                                     // raiz (excluye ads., ext. y lp.kore.co.il)
+        "www.kore.co.il",                                  // noticias, estilos y reproductor VideoJS propio
+        "media.kore.co.il",                                // fotos de articulos y miniaturas
+        "video.kore.co.il",                                // miniaturas y videos propios
+        "colbass.com",                                     // reproductor de audio de notas ("Escuchar articulo")
+        "cdn.plyr.io",                                     // iconos del reproductor multimedia Plyr
+        "cdn.jsdelivr.net",                                // libreria dayjs usada por el sitio
+        "challenges.cloudflare.com",                       // verificacion de Cloudflare si aparece
+    };
+
     private static readonly string[] MercadoPagoDomains =
     {
         "mercadopago.com.ar",
         "mercadopago.com",
-        "mercadolibre.com.ar",    // MP se apoya en dominios de ML
+        "www.mercadolibre.com",   // inicio de sesion unificado (/jms/mla/lgz/login)
+        "api.mercadolibre.com",   // API usada por la portada y checkout de Mercado Pago
+        "mercadolibre.com.ar",    // MP se apoya en dominios de ML (play.mercadolibre.com.ar queda bloqueado)
         "mlstatic.com"            // estaticos/CDN de ML
     };
 
@@ -499,9 +577,10 @@ public static class Presets
             Domains = KosherBlockDomains,
             EnabledByDefault = true,
             EnabledOnUpgrade = true,
+            LegacyDomains = new[] { "translate.google.com" },
             Title = "Bloqueo fijo: buscador de Google y Gemini",
             Icon = "🚫",
-            Description = "Mantiene bloqueados el buscador de Google, Gemini y otras IA de Google aunque se permitan Gmail, Drive, Chat o Fotos."
+            Description = "Mantiene bloqueados el buscador de Google, Gemini, el proxy web de Traductor (*.translate.goog) y Mercado Play aunque se permitan otros servicios."
         },
         new PresetDefinition
         {
@@ -530,6 +609,7 @@ public static class Presets
             Id = IdGmail,
             Name = "Gmail",
             Domains = GmailDomains,
+            LegacyDomains = new[] { "usercontent.google.com" },
             IsService = true,
             Title = "Gmail",
             Icon = "✉️",
@@ -542,6 +622,7 @@ public static class Presets
             Id = IdGoogleChat,
             Name = "Google Chat",
             Domains = ChatDomains,
+            LegacyDomains = new[] { "usercontent.google.com" },
             IsService = true,
             Title = "Google Chat",
             Icon = "💬",
@@ -554,6 +635,7 @@ public static class Presets
             Id = IdGoogleDrive,
             Name = "Google Drive",
             Domains = DriveDomains,
+            LegacyDomains = new[] { "usercontent.google.com" },
             IsService = true,
             Title = "Google Drive",
             Icon = "📁",
@@ -563,15 +645,71 @@ public static class Presets
         },
         new PresetDefinition
         {
+            Id = IdGoogleDocs,
+            Name = "Google Docs",
+            Domains = DocsDomains,
+            EnabledByDefault = false,
+            EnabledOnUpgrade = false,
+            IsService = true,
+            Title = "Google Docs",
+            Icon = "📄",
+            Description = "Documentos, Hojas de cálculo, Presentaciones y Formularios sin abrir todo Drive.",
+            Notice = "Las miniaturas de «Insertar imagen → Buscar en la web» y Gemini en Docs siguen bloqueados a propósito.",
+            OpenUrl = "https://docs.google.com/document/u/0/"
+        },
+        new PresetDefinition
+        {
             Id = IdGooglePhotos,
             Name = "Google Fotos",
             Domains = PhotosDomains,
+            LegacyDomains = new[] { "usercontent.google.com" },
             IsService = true,
             Title = "Google Fotos",
             Icon = "🖼️",
             Description = "Fotos y álbumes de Google Fotos.",
-            Notice = "Permite ver todo lo que le compartan. Sin mapas ni búsqueda con Lens.",
+            Notice = "Permite ver todo lo que le compartan. Sin mapas ni búsqueda con Lens. Sin sesión iniciada, entrá con «Abrir» para evitar la redirección a www.google.com.",
             OpenUrl = "https://photos.google.com/login"
+        },
+        new PresetDefinition
+        {
+            Id = IdGoogleKeep,
+            Name = "Google Keep",
+            Domains = KeepDomains,
+            EnabledByDefault = false,
+            EnabledOnUpgrade = false,
+            IsService = true,
+            Title = "Google Keep",
+            Icon = "📝",
+            Description = "Notas, listas y recordatorios de Google Keep (keep.google.com).",
+            OpenUrl = "https://keep.google.com/u/0/"
+        },
+        new PresetDefinition
+        {
+            Id = IdGoogleMeet,
+            Name = "Google Meet",
+            Domains = MeetDomains,
+            EnabledByDefault = false,
+            EnabledOnUpgrade = false,
+            IsService = true,
+            Title = "Google Meet",
+            Icon = "🎥",
+            Description = "Videollamadas y reuniones en Google Meet.",
+            Notice = "Sin sesión iniciada entrá con «Abrir» (meet.google.com/landing), porque meet.google.com redirige a workspace.google.com (bloqueado).",
+            OpenUrl = "https://meet.google.com/landing"
+        },
+        new PresetDefinition
+        {
+            Id = IdGoogleTranslate,
+            Name = "Google Traductor",
+            Domains = TranslateDomains,
+            EnabledByDefault = false,
+            EnabledOnUpgrade = false,
+            IsService = true,
+            Title = "Google Traductor",
+            Icon = "🌐",
+            Description = "Traductor de texto, diccionario y audio de Google (translate.google.com).",
+            Notice = "La pestaña «Sitios web» (*.translate.goog) sigue bloqueada a propósito para que no funcione como proxy.",
+            OpenUrl = "https://translate.google.com/"
         },
         new PresetDefinition
         {
@@ -596,6 +734,20 @@ public static class Presets
             Description = "Foro Mitmachim Top, con sus fuentes hebreas.",
             Notice = "Crear una cuenta nueva usa reCAPTCHA de www.google.com (bloqueado): registrarse con «Ingresar con Google» o desde otro equipo. Entrar con una cuenta existente funciona.",
             OpenUrl = "https://mitmachim.top/"
+        },
+        new PresetDefinition
+        {
+            Id = IdKore,
+            Name = "kore.co.il",
+            Domains = KoreDomains,
+            EnabledByDefault = false,
+            EnabledOnUpgrade = false,
+            IsService = true,
+            Title = "kore.co.il",
+            Icon = "📰",
+            Description = "Noticias haredíes Kol Rega (kore.co.il), con sus fotos y audio de notas.",
+            Notice = "Sin redes de publicidad (Clicka/Wizzo) ni seguimiento.",
+            OpenUrl = "https://www.kore.co.il/"
         },
         new PresetDefinition
         {
@@ -627,10 +779,12 @@ public static class Presets
             EnabledOnUpgrade = true,
             LegacyNames = new[] { "Mercado Pago" },
             LegacyDomains = new[] { "*.mercadopago.com.ar", "*.mercadolibre.com.ar", "*.mlstatic.com", "*.mercadopago.com" },
+            IsService = true,
             Title = "Mercado Pago",
             Icon = "💳",
-            Description = "Pagos con Mercado Pago.",
-            Notice = "Incluye Mercado Libre (Mercado Pago se apoya en sus dominios y CDN)."
+            Description = "Pagos y cuenta de Mercado Pago (Argentina).",
+            Notice = "Incluye dominios de inicio de sesión y CDN de Mercado Libre. Mercado Play (películas/series) queda bloqueado a propósito.",
+            OpenUrl = "https://www.mercadopago.com.ar/"
         },
     };
 
@@ -673,7 +827,14 @@ public static class Presets
         ("csp.withgoogle.com", "Reportes técnicos de Google: no hace falta."),
         ("workspace.google.com", "Página publicitaria de Google: para entrar usá los botones «Abrir» de Lista Blanca."),
         ("support.google.com", "Centro de ayuda y foros de Google: no hace falta."),
-        ("meet.google.com", "Videollamadas (Meet): no está incluido."),
+        ("meet.google.com", "Videollamadas (Meet): si las necesitás, activá la tarjeta «Google Meet» en Lista Blanca."),
+        ("translate.google.com", "Google Traductor: si lo necesitás, activá la tarjeta «Google Traductor» en Lista Blanca (mantiene bloqueado el proxy web *.translate.goog)."),
+        ("clicka1.co.il", "Publicidad de kore.co.il (Clicka): no hace falta."),
+        ("ads.kore.co.il", "Publicidad de kore.co.il: no hace falta."),
+        ("ext.kore.co.il", "Seguimiento de kore.co.il: no hace falta."),
+        ("wizzo.media", "Seguimiento de kore.co.il (Wizzo): no hace falta."),
+        ("wizzo.co.il", "Promociones/seguimiento de kore.co.il (Wizzo): no hace falta."),
+        ("ramzi.co.il", "Seguimiento en kore.co.il: no hace falta."),
         ("maps.google.com", "Google Maps: no está incluido."),
         ("maps.googleapis.com", "Mapas y Street View: no está incluido."),
         ("maps.gstatic.com", "Mapas: no está incluido."),
@@ -785,7 +946,7 @@ public static class Presets
     {
         if (string.IsNullOrWhiteSpace(host)) return null;
         if (IsKosherBlocked(host))
-            return "Bloqueo fijo (buscador de Google o Gemini): queda bloqueado aunque se permitan Gmail, Drive, Chat o Fotos.";
+            return "Bloqueo fijo (buscador de Google, Gemini, proxy de Traductor o Mercado Play): queda bloqueado aunque se permitan otros servicios.";
         foreach (var (pattern, note) in BlockedNotes)
             if (DomainMatcher.PatternMatches(pattern, host)) return note;
         if (LooksLikeCertificateInfrastructure(host))

@@ -5,11 +5,11 @@
 
 ## 1. Snapshot actual
 
-- **Versión vigente publicada:** `v0.6.1` (2026-11-25) — fuente única en `Program.Version` (`src/LockSuite.Service/Program.cs`) y `MyAppVersion` (`installer/LockSuiteSetup.iss`).
+- **Versión vigente publicada:** `v0.6.2` (2026-12-06) — fuente única en `Program.Version` (`src/LockSuite.Service/Program.cs`) y `MyAppVersion` (`installer/LockSuiteSetup.iss`).
 - **Repositorio GitHub oficial:** `https://github.com/Locksuite/Locksuite-Windows` (rama `main`, remoto `origin`).
 - **Identidad Git / GitHub CLI:** usuario `Locksuite` (`locksuite@users.noreply.github.com`), autenticado en `gh` con scopes `repo` y `workflow`.
-- **Release vigente en GitHub:** `v0.6.1` con `LockSuiteSetup-0.6.1.exe` y `SHA256SUMS.txt`.
-- **Suite de tests:** **547/547 verdes** (`432` en `LockSuite.Core.Tests` + `115` en `LockSuite.Service.Tests`).
+- **Release vigente en GitHub:** `v0.6.2` con `LockSuiteSetup-0.6.2.exe` y `SHA256SUMS.txt`.
+- **Suite de tests:** **647/647 verdes** (`518` en `LockSuite.Core.Tests` + `129` en `LockSuite.Service.Tests`).
 - **Entorno de desarrollo:** Windows 11 `win-x64`, .NET 8 SDK (`dotnet` o `%USERPROFILE%\.dotnet\dotnet.exe`), Inno Setup 6 (`ISCC.exe`), GitHub CLI (`gh`).
 - **Preferencias del usuario:** responder en español y de forma concisa. **No tocar ni referenciar la unidad `F:`.**
 
@@ -70,10 +70,10 @@ LockSuite Windows es un filtro de internet por **lista blanca estricta (default-
 | Ruta | Responsabilidad principal |
 |---|---|
 | `CONTEXTO_IA.md` | **Documento maestro actual.** Leer al inicio y actualizar al cierre de cada sesión. |
-| `src/LockSuite.Core/` | Lógica multiplataforma (.NET 8): `DomainMatcher.cs` (sintaxis, sufijos públicos e IPs literales), `WhitelistConfig.cs` (config v2 + `Blocks`/`Excluded`/`AllowLocalNetwork`/`SniInspectionEnabled`), `Presets.cs` (13 paquetes + notas; PKI acotada sin GitHub abierto), `PresetSync.cs` (migración idempotente), `SniParser.cs` (parser TLS + detección ECH/ESNI para Fase 2), `TrialConfig.cs`, `IpcMessages.cs`, `LockSuiteClient.cs` (con verificación de dueño SYSTEM/Admin del pipe). |
-| `src/LockSuite.Service/` | Windows Service (`SYSTEM`): `Program.cs` (`Version`, CLI, `depend= BFE`, DI), `Worker.cs` (ciclo vida + hooks), `Wfp/{WfpManager,IWfpManager,NativeMethods,WfpConstants}.cs` (doble sesión, `ALE_USER_ID`, `ALE_AUTH_RECV_ACCEPT`), `Dns/{DnsResolver,DnsPacket,DnsConfigurator}.cs` (UDP/TCP 53, IPv6/DHCP fallback, `SERVFAIL`, ECH strip), `Proxy/SniProxy.cs` (Fase 2 passthrough TLS SNI/HTTP en `127.0.0.1:443/80`), `Ipc/NamedPipeServer.cs`, `Security/{SecurityManager,AclHelper}.cs`, `Config/ConfigManager.cs`, `Learning/LearningManager.cs`, `Trial/TrialManager.cs`, `CaptivePortal/CaptivePortalManager.cs`, `Updates/UpdateManager.cs` (resolución privada de GitHub). |
+| `src/LockSuite.Core/` | Lógica multiplataforma (.NET 8): `DomainMatcher.cs` (sintaxis, sufijos públicos e IPs literales), `WhitelistConfig.cs` (config v2 + `Blocks`/`Excluded`/`AllowLocalNetwork`/`SniInspectionEnabled`), `Presets.cs` (18 paquetes — 12 tarjetas de servicio + notas; PKI acotada sin GitHub abierto; `usercontent.google.com` acotado; bloqueo fijo de buscador/Gemini/proxy Traductor/Mercado Play), `PresetSync.cs` (migración idempotente), `SniParser.cs` (parser TLS + detección ECH/ESNI para Fase 2), `TrialConfig.cs`, `IpcMessages.cs`, `LockSuiteClient.cs` (con verificación de dueño SYSTEM/Admin del pipe). |
+| `src/LockSuite.Service/` | Windows Service (`SYSTEM`): `Program.cs` (`Version`, CLI, `depend= BFE`, DI), `Worker.cs` (ciclo vida + hooks), `Wfp/{WfpManager,IWfpManager,NativeMethods,WfpConstants}.cs` (doble sesión, `ALE_USER_ID`, `ALE_AUTH_RECV_ACCEPT`), `Dns/{DnsResolver,DnsPacket,DnsConfigurator}.cs` (UDP/TCP 53, IPv6/DHCP fallback, `SERVFAIL`, ECH strip, IP directa para `turns.goog` y `stun[0-9]*/turn[0-9]*`), `Proxy/SniProxy.cs` (Fase 2 passthrough TLS SNI/HTTP en `127.0.0.1:443/80`), `Ipc/NamedPipeServer.cs`, `Security/{SecurityManager,AclHelper}.cs`, `Config/ConfigManager.cs`, `Learning/LearningManager.cs`, `Trial/TrialManager.cs`, `CaptivePortal/CaptivePortalManager.cs`, `Updates/UpdateManager.cs` (resolución privada de GitHub). |
 | `src/LockSuite.UI/` | Cliente WPF de escritorio (instancia única por Mutex + `TrayIconHelper` en bandeja): `MainWindow.xaml(.cs)`, `ViewModels/{MainViewModel,PackViewModel,ViewModelBase}.cs` (buscador, refresco incremental, sincronización de sesión), `Views/{AddDomainDialog,PasswordDialog,TrialEndedDialog}.xaml(.cs)`, `Converters/{AuthConverters,BlockedDomainNoteConverter}.cs`. |
-| `tests/` | `LockSuite.Core.Tests` (`432` tests) y `LockSuite.Service.Tests` (`115` tests). Incluyen verificación de layout binario x64/GUIDs/códigos WFP (`WfpManagerTests`), passthrough/anti-ECH/anti-SSRF (`SniProxyTests`), portal cautivo (`CaptivePortalManagerTests`) y round-trip/seguridad IPC (`IpcRoundTripTests`). Las clases de prueba usan `WfpManager(..., forceSimulation: true)` para evitar starvation e instalación real en CI elevado. |
+| `tests/` | `LockSuite.Core.Tests` (`518` tests) y `LockSuite.Service.Tests` (`129` tests). Incluyen verificación de layout binario x64/GUIDs/códigos WFP (`WfpManagerTests`), passthrough/anti-ECH/anti-SSRF (`SniProxyTests`), portal cautivo (`CaptivePortalManagerTests`) y round-trip/seguridad IPC (`IpcRoundTripTests`). Las clases de prueba usan `WfpManager(..., forceSimulation: true)` para evitar starvation e instalación real en CI elevado. |
 | `installer/LockSuiteSetup.iss` | Instalador Inno Setup 6 (`x64compatible`): páginas de contraseña (`SaveStringToFile` + `Utf8Encode`) y modo de prueba, `icacls` en `%ProgramData%\LockSuite` y `{app}\service`, `SafeBoot\Network`, DoH `off` en Chrome/Edge/Firefox, extensión forzada *"Don't track me Google"* (valor `9051`), tarea `RunAsInvoker` vía PowerShell `-LiteralPath`, `PrepareToInstall` con espera real de parada de servicio, `UninstallRun` y `UninstallDelete`. |
 | `scripts/publish-release.ps1` | Script maestro de release local (tests, versionado, publish x64, ISCC, `SHA256SUMS.txt`, git push y `gh release create`). |
 | `.github/workflows/build-and-release.yml` | CI/CD en GitHub Actions para tags `v*` o `workflow_dispatch` (mantiene sincronizadas las versiones y genera `SHA256SUMS.txt`). |
@@ -129,7 +129,7 @@ Contiene registros superados de las sesiones 1 a 16 ya integrados en el código 
 
 ### 5.5 Motor de dominios, Presets y Modo de prueba / Portal cautivo
 - **Sintaxis (`DomainMatcher.cs`):** rechaza TLDs sueltos, >75 sufijos públicos multi-parte (incluso tras comodín como `a*.co.il`) e IPs literales puras.
-- **Catálogo (`Presets.cs`, 13 IDs) y `PresetSync.cs`:** `system` ya **no** abre `github.com`/`githubusercontent.com` ni raíces completas de CAs (acotado a subdominios PKI reales; dominios retirados figuran en `LegacyDomains` para migración limpia). `AddDomain` nunca restituye en paquetes de bloqueo.
+- **Catálogo (`Presets.cs`, 18 IDs / 12 tarjetas de servicio) y `PresetSync.cs`:** `system` ya **no** abre `github.com`/`githubusercontent.com` ni raíces completas de CAs (acotado a subdominios PKI reales); `GoogleCore` ya **no** abre `usercontent.google.com` entero (acotado a `drive.usercontent.google.com` y `fife.usercontent.google.com`). `kosher-block` corta buscador, Gemini (`geminiweb-pa.*`, `alkalicore-pa.*`, `appsgenaiserver-pa.*`), proxy web de Traductor (`translate.goog`, `translate.googleusercontent.com`) y Mercado Play (`play.mercadolibre.com.ar`, `play.mercadolibre.com`). Dominios retirados figuran en `LegacyDomains` para migración limpia. `AddDomain` nunca restituye en paquetes de bloqueo.
 - **Modo de prueba y Portal cautivo:** `TrialManager` acota `durationMinutes` (`[1, 525600]`) y usa `UseShellExecute = false`; `CaptivePortalManager` aborta sin tocar NRPT si no hay direcciones locales, revoca sus reglas WFP al terminar (`End`/`Dispose`) y limpia caché DNS.
 
 ### 5.6 Rutas en equipo cliente y CLI del servicio (`Program.cs`)
@@ -145,10 +145,10 @@ Contiene registros superados de las sesiones 1 a 16 ya integrados en el código 
 & "$env:USERPROFILE\.dotnet\dotnet.exe" test LockSuite.sln -c Release
 
 # Publicar nueva versión (compila, testea, empaqueta, genera SHA256SUMS, commitea, pushea y crea Release)
-powershell -NoProfile -ExecutionPolicy Bypass -File scripts\publish-release.ps1 -Version "0.6.1" -Notes "Descripcion"
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts\publish-release.ps1 -Version "0.6.2" -Notes "Descripcion"
 
 # Verificar release publicado en GitHub
-gh release view v0.6.0 --repo Locksuite/Locksuite-Windows
+gh release view v0.6.2 --repo Locksuite/Locksuite-Windows
 
 # Diagnóstico / rescate en VM (como Administrador)
 sc.exe query LockSuiteService
@@ -165,7 +165,7 @@ Get-DnsClientNrptRule | Where-Object { $_.Comment -eq 'LockSuiteDNS' }
 2. **Tráfico SNI fuera de 443/80 y Apps nativas con `AllowLocalNetwork=true`:** protocolos no-HTTP/TLS o tráfico local hacia otro dispositivo con proxy (ej. hotspot del celular) siguen sujetos al alcance inherente de red local si el tutor activa `AllowLocalNetwork`.
 3. **Empaquetado offline de la extensión *"Don't track me Google"*:** reduciría la dependencia de `clients2.google.com` / `addons.mozilla.org` en `browser-updates`.
 4. **Validación en VM real:** probar el instalador `v0.6.0` (UTF-8, `SniProxy` en `127.0.0.1:443/80`, `ALE_USER_ID`, portal cautivo real, Google Docs *"Insertar imagen → Buscar en la web"*) y verificar actualización automática desde `v0.5.3` → `v0.6.0`.
-5. **Límites documentados inherentes:** portal cautivo alojado en IP pública; reloj CMOS muy desfasado (W32Time rechaza corregir); reCAPTCHA servido desde `www.google.com/recaptcha` (`www.google.com` sigue en `kosher-block`).
+5. **Límites documentados inherentes:** portal cautivo alojado en IP pública; reloj CMOS muy desfasado (W32Time rechaza corregir); reCAPTCHA servido desde `www.google.com/recaptcha` y **Google Localizador (Find Hub)** alojado en `www.google.com/android/find` (`www.google.com` sigue en `kosher-block` para no abrir el buscador).
 
 ---
 
@@ -185,10 +185,11 @@ Get-DnsClientNrptRule | Where-Object { $_.Comment -eq 'LockSuiteDNS' }
 | Docs (2026-11-24) | Consolidación de contexto en `CONTEXTO_IA.md` y archivo de documentación histórica en `docs/historial/` (441/441 tests). |
 | `v0.6.0` (2026-11-25) | Auditoría integral y cierre de bugs/evasiones: `SniProxy` Fase 2 transparente (`443`/`80`, anti-ECH/SSRF/Host-smuggling), doble sesión WFP + `ALE_USER_ID` + `ALE_AUTH_RECV_ACCEPT` + `depend= BFE`, GitHub aislado en `UpdateManager`, DNS `ExclusiveAddressUse` + TCP/53 + IPv6/DHCP fallback + `SERVFAIL`, IPC anti-squatting + límite 256 KB, lockout progresivo real, UI con bandeja/instancia única/buscador/sesión sincronizada, e instalador UTF-8 + ACL `{app}\service` (546/546 tests). |
 | `v0.6.1` (2026-11-25) | Fix crítico WFP en kernel: `FwpmEngineOpen0` ahora usa `RPC_C_AUTHN_WINNT` (`10`) en lugar de `0` (evitaba `ERROR_NOT_SUPPORTED` y caída silenciosa a simulación tras 7.5s de reintentos), códigos oficiales `FWP_E_ALREADY_EXISTS = 0x80320009` / `IsTransientBfeError`, sesión dinámica secundaria solo en `failClosed=true` (con fallback), cierre graceful en `SniProxy` y `forceSimulation: true` en tests para evitar starvation e instalación real en CI elevado (547/547 tests). |
+| `v0.6.2` (2026-12-06) | Auditoría en navegador de todos los accesos rápidos y refuerzo kosher: fix login de Mercado Pago (`www.mercadolibre.com`, `api.mercadolibre.com`) + bloqueo de Mercado Play (`play.mercadolibre.com*`) y promoción a tarjeta `IsService`; cierre de `geminiweb-pa.*`/`alkalicore-pa.*` y acotamiento de `usercontent.google.com` (`drive.usercontent.google.com`, `fife.usercontent.google.com`) con migración limpia vía `LegacyDomains`; nuevas tarjetas de servicio para `kore.co.il` (sin publicidad Clicka/Wizzo), Google Docs, Google Keep, Google Meet (con `OpenUrl=meet.google.com/landing` y bypass SNI a IP directa para `turns.goog` y `stun[0-9]*/turn[0-9]*` en `DnsResolver`) y Google Traductor (bloqueando el proxy `translate.goog` / `translate.googleusercontent.com`); refuerzo de Google Fotos y `recaptcha.net` en `prog.co.il` (647/647 tests). |
 
 ---
 
 ## 9. Próximo paso
 
-1. Probar `v0.6.1` (y el upgrade automático desde `v0.5.3` / `v0.6.0`) en una VM Windows 11 aislada verificando `SniProxy`, WFP real en modo kernel (`RPC_C_AUTHN_WINNT` + `ALE_USER_ID`), portal cautivo real y Google Docs.
-2. Evaluar firma Authenticode para el instalador y empaquetado local de la extensión del navegador.
+1. Probar `v0.6.2` (y el upgrade automático desde `v0.6.1`) en una VM Windows 11 aislada verificando WFP en modo kernel, `SniProxy`, login de Mercado Pago, Google Meet (WebRTC STUN/TURN), Google Traductor (sin proxy `*.translate.goog`), `kore.co.il` y portal cautivo real.
+2. Evaluar los sitios kosher adicionales propuestos al usuario (p. ej. Sefaria, HebrewBooks, Kol Halashon, Hebcal, bancos/trámites) y, a mediano plazo, firma Authenticode + empaquetado local de la extensión del navegador.

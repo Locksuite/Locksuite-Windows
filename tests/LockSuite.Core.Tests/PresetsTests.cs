@@ -37,13 +37,14 @@ public class PresetsTests
     }
 
     [Fact]
-    public void Catalog_ServiceCardsAreTheSixRequestedServices()
+    public void Catalog_ServiceCardsAreTheTwelveRequestedServices()
     {
         var services = Presets.Catalog.Where(d => d.IsService).Select(d => d.Id).ToList();
         Assert.Equal(new[]
         {
-            Presets.IdGmail, Presets.IdGoogleChat, Presets.IdGoogleDrive, Presets.IdGooglePhotos,
-            Presets.IdProg, Presets.IdMitmachim
+            Presets.IdGmail, Presets.IdGoogleChat, Presets.IdGoogleDrive, Presets.IdGoogleDocs,
+            Presets.IdGooglePhotos, Presets.IdGoogleKeep, Presets.IdGoogleMeet, Presets.IdGoogleTranslate,
+            Presets.IdProg, Presets.IdMitmachim, Presets.IdKore, Presets.IdMercadoPago
         }, services);
 
         foreach (var def in Presets.Catalog.Where(d => d.IsService))
@@ -52,6 +53,20 @@ public class PresetsTests
             Assert.False(string.IsNullOrWhiteSpace(def.Description));
             Assert.StartsWith("https://", def.OpenUrl);
         }
+    }
+
+    [Fact]
+    public void DefaultConfig_KeepsOptionalServicesDisabledUntilEnabledByTutor()
+    {
+        var cfg = Presets.DefaultConfig();
+        Assert.False(cfg.IsAllowed("meet.google.com"));
+        Assert.False(cfg.IsAllowed("translate.google.com"));
+        Assert.False(cfg.IsAllowed("www.kore.co.il"));
+        Assert.False(cfg.Packs.Single(p => p.Id == Presets.IdGoogleDocs).Enabled);
+        Assert.False(cfg.Packs.Single(p => p.Id == Presets.IdGoogleKeep).Enabled);
+        Assert.False(cfg.Packs.Single(p => p.Id == Presets.IdGoogleMeet).Enabled);
+        Assert.False(cfg.Packs.Single(p => p.Id == Presets.IdGoogleTranslate).Enabled);
+        Assert.False(cfg.Packs.Single(p => p.Id == Presets.IdKore).Enabled);
     }
 
     [Fact]
@@ -76,21 +91,28 @@ public class PresetsTests
         "google.com", "www.google.com", "www.google.com.ar", "google.com.ar", "www.google.co.il", "google.co.il",
         "ipv4.google.com", "encrypted.google.com", "images.google.com", "lens.google.com", "news.google.com",
         "books.google.com", "cse.google.com", "search.google.com", "m.google.com", "scholar.google.com",
-        "videos.google.com", "shopping.google.com", "translate.google.com", "encrypted-tbn0.gstatic.com", "t0.gstatic.com",
+        "videos.google.com", "shopping.google.com", "encrypted-tbn0.gstatic.com", "t0.gstatic.com",
         // Gemini y otras IA
         "gemini.google.com", "bard.google.com", "gemini.google", "aistudio.google.com", "notebooklm.google.com",
         "labs.google", "assistant.google.com", "jules.google.com", "opal.withgoogle.com", "generativelanguage.googleapis.com", "aiplatform.googleapis.com",
         "us-central1-aiplatform.googleapis.com", "appsgenaiserver-pa.clients6.google.com",
-        "alkalimakersuite-pa.clients6.google.com", "robinfrontend-pa.googleapis.com", "gemini.gstatic.com",
+        "alkalimakersuite-pa.clients6.google.com", "alkalicore-pa.clients6.google.com", "alkalicore-pa.googleapis.com",
+        "geminiweb-pa.clients6.google.com", "geminiweb-pa.googleapis.com",
+        "robinfrontend-pa.googleapis.com", "gemini.gstatic.com",
         // YouTube y video
         "youtube.com", "www.youtube.com", "m.youtube.com", "youtu.be", "i.ytimg.com", "yt3.ggpht.com",
         "rr1---sn-abc.googlevideo.com", "youtubei.googleapis.com", "youtube.googleapis.com",
         "www.youtube-nocookie.com", "yt3.googleusercontent.com",
-        // Otros servicios de Google con contenido de terceros
+        // Otros servicios de Google con contenido de terceros y proxies
         "play.google.com", "play-lh.googleusercontent.com", "sites.google.com", "script.google.com",
-        "colab.research.google.com", "translate.goog", "example-com.translate.goog", "maps.google.com",
+        "colab.research.google.com", "translate.goog", "example-com.translate.goog", "translate.googleusercontent.com",
+        "maps.google.com", "random.scf.usercontent.google.com", "usercontent.google.com",
         "blogger.googleusercontent.com", "webcache.googleusercontent.com", "storage.googleapis.com",
-        "firebasestorage.googleapis.com", "workspace.google.com", "meet.google.com",
+        "firebasestorage.googleapis.com", "workspace.google.com",
+        // Streaming en Mercado Libre y publicidad/tracking de kore.co.il
+        "play.mercadolibre.com.ar", "play.mercadolibre.com",
+        "ads.kore.co.il", "ext.kore.co.il", "lp.kore.co.il",
+        "ultra.clicka1.co.il", "clicka1.co.il", "radar.wizzo.media", "api.reader.wizzo.co.il", "ramzi.co.il",
         // GIFs, redes, publicidad
         "media.tenor.com", "tenor.googleapis.com", "facebook.com", "connect.facebook.net",
         "www.googletagmanager.com", "www.google-analytics.com", "stats.g.doubleclick.net",
@@ -118,7 +140,8 @@ public class PresetsTests
         if (host.EndsWith(".clients6.google.com", StringComparison.Ordinal)) return;
 
         var allow = Presets.Catalog
-            .Where(d => d.Id is Presets.IdGmail or Presets.IdGoogleChat or Presets.IdGoogleDrive or Presets.IdGooglePhotos)
+            .Where(d => d.Id is Presets.IdGmail or Presets.IdGoogleChat or Presets.IdGoogleDrive or Presets.IdGoogleDocs
+                             or Presets.IdGooglePhotos or Presets.IdGoogleKeep or Presets.IdGoogleMeet or Presets.IdGoogleTranslate)
             .SelectMany(d => d.Domains);
         Assert.False(DomainMatcher.IsAllowed(allow, host), $"'{host}' no deberia estar en ninguna lista de Google");
     }
@@ -144,6 +167,7 @@ public class PresetsTests
         {
             "accounts.google.com", "accounts.google.com.ar", "accounts.google.co.il", "accounts.youtube.com",
             "mail.google.com", "chat.google.com", "drive.google.com", "docs.google.com", "photos.google.com",
+            "keep.google.com", "meet.google.com", "translate.google.com",
             "ssl.gstatic.com", "www.gstatic.com", "fonts.gstatic.com", "lh3.googleusercontent.com",
             "people-pa.clients6.google.com", "waa-pa.clients6.google.com", "signaler-pa.clients6.google.com"
         };
@@ -214,19 +238,87 @@ public class PresetsTests
         => Assert.True(ConfigWith(Presets.IdGoogleDrive).IsAllowed(host), host);
 
     [Theory]
+    [InlineData("docs.google.com")]
+    [InlineData("0.docs.google.com")]
+    [InlineData("sheets.google.com")]
+    [InlineData("slides.google.com")]
+    [InlineData("forms.google.com")]
+    [InlineData("drive.usercontent.google.com")]
+    [InlineData("doc-0s-3c-docs.googleusercontent.com")]
+    [InlineData("drivefrontend-pa.googleapis.com")]
+    [InlineData("inputtools.google.com")]
+    [InlineData("lh3.google.com")]
+    [InlineData("accounts.google.com")]
+    public void Docs_AllowsWhatItNeeds_WithoutOpeningDrive(string host)
+    {
+        var cfg = ConfigWith(Presets.IdGoogleDocs);
+        Assert.True(cfg.IsAllowed(host), host);
+        Assert.False(cfg.IsAllowed("drive.google.com"));
+        Assert.False(cfg.IsAllowed("encrypted-tbn0.gstatic.com"));
+    }
+
+    [Theory]
     [InlineData("photos.google.com")]
     [InlineData("photos.fife.usercontent.google.com")]
     [InlineData("lh3.googleusercontent.com")]
+    [InlineData("lh3.google.com")]
     [InlineData("photosdata-pa.googleapis.com")]
+    [InlineData("photoslibrary.googleapis.com")]
     [InlineData("video-downloads.googleusercontent.com")]
+    [InlineData("ap2.googleusercontent.com")]
     [InlineData("photos.app.goo.gl")]
     public void Photos_AllowsWhatItNeeds(string host)
         => Assert.True(ConfigWith(Presets.IdGooglePhotos).IsAllowed(host), host);
 
     [Theory]
+    [InlineData("keep.google.com")]
+    [InlineData("notes-pa.googleapis.com")]
+    [InlineData("content-keep.googleapis.com")]
+    [InlineData("0.client-channel.google.com")]
+    [InlineData("contacts.google.com")]
+    [InlineData("lh3.google.com")]
+    [InlineData("accounts.google.com")]
+    public void Keep_AllowsWhatItNeeds(string host)
+        => Assert.True(ConfigWith(Presets.IdGoogleKeep).IsAllowed(host), host);
+
+    [Theory]
+    [InlineData("meet.google.com")]
+    [InlineData("stream.meet.google.com")]
+    [InlineData("meetings.googleapis.com")]
+    [InlineData("meet.turns.goog")]
+    [InlineData("workspace.turns.goog")]
+    [InlineData("stun.l.google.com")]
+    [InlineData("stun1.l.google.com")]
+    [InlineData("stun4.l.google.com")]
+    [InlineData("0.client-channel.google.com")]
+    [InlineData("calendar.google.com")]
+    [InlineData("accounts.google.com")]
+    public void Meet_AllowsWhatItNeeds(string host)
+        => Assert.True(ConfigWith(Presets.IdGoogleMeet).IsAllowed(host), host);
+
+    [Theory]
+    [InlineData("translate.google.com")]
+    [InlineData("translate.googleapis.com")]
+    [InlineData("translate-pa.googleapis.com")]
+    [InlineData("www.gstatic.com")]
+    [InlineData("ssl.gstatic.com")]
+    [InlineData("fonts.gstatic.com")]
+    [InlineData("lh3.google.com")]
+    public void Translate_AllowsWhatItNeeds_AndStillBlocksWebProxy(string host)
+    {
+        var cfg = ConfigWith(Presets.IdGoogleTranslate);
+        Assert.True(cfg.IsAllowed(host), host);
+        Assert.False(cfg.IsAllowed("translate.goog"));
+        Assert.False(cfg.IsAllowed("www-youtube-com.translate.goog"));
+        Assert.False(cfg.IsAllowed("translate.googleusercontent.com"));
+        Assert.False(cfg.IsAllowed("www.google.com"));
+    }
+
+    [Theory]
     [InlineData("www.prog.co.il")]
     [InlineData("s3.prog.co.il")]
     [InlineData("challenges.cloudflare.com")]
+    [InlineData("www.recaptcha.net")]
     [InlineData("code.jquery.com")]
     [InlineData("cdnjs.cloudflare.com")]
     [InlineData("cdn.jsdelivr.net")]
@@ -243,6 +335,40 @@ public class PresetsTests
     [InlineData("accounts.google.com")]
     public void Mitmachim_AllowsWhatItNeeds(string host)
         => Assert.True(ConfigWith(Presets.IdMitmachim).IsAllowed(host), host);
+
+    [Theory]
+    [InlineData("kore.co.il")]
+    [InlineData("www.kore.co.il")]
+    [InlineData("media.kore.co.il")]
+    [InlineData("video.kore.co.il")]
+    [InlineData("colbass.com")]
+    [InlineData("cdn.plyr.io")]
+    [InlineData("cdn.jsdelivr.net")]
+    [InlineData("challenges.cloudflare.com")]
+    public void Kore_AllowsWhatItNeeds_AndBlocksAdsAndTrackers(string host)
+    {
+        var cfg = ConfigWith(Presets.IdKore);
+        Assert.True(cfg.IsAllowed(host), host);
+        Assert.False(cfg.IsAllowed("ads.kore.co.il"));
+        Assert.False(cfg.IsAllowed("ext.kore.co.il"));
+        Assert.False(cfg.IsAllowed("ultra.clicka1.co.il"));
+        Assert.False(cfg.IsAllowed("radar.wizzo.media"));
+    }
+
+    [Theory]
+    [InlineData("www.mercadopago.com.ar")]
+    [InlineData("mercadopago.com")]
+    [InlineData("www.mercadolibre.com")]
+    [InlineData("api.mercadolibre.com")]
+    [InlineData("melidata.mercadolibre.com.ar")]
+    [InlineData("http2.mlstatic.com")]
+    public void MercadoPago_AllowsLoginAndApi_AndBlocksMercadoPlay(string host)
+    {
+        var cfg = ConfigWith(Presets.IdMercadoPago);
+        Assert.True(cfg.IsAllowed(host), host);
+        Assert.False(cfg.IsAllowed("play.mercadolibre.com.ar"));
+        Assert.False(cfg.IsAllowed("play.mercadolibre.com"));
+    }
 
     [Fact]
     public void EachButtonIsIndependent()
