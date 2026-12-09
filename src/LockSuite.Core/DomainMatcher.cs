@@ -258,4 +258,29 @@ public static class DomainMatcher
         }
         return true;
     }
+
+    /// <summary>
+    /// Devuelve el dominio registrable padre (ej. "telecentro.net.ar" para "accesowifi.telecentro.net.ar",
+    /// o "ejemplo.com" para "a.b.ejemplo.com"), respetando sufijos públicos multi-parte conocidos.
+    /// Devuelve null si el host no es un dominio válido o es una IP literal.
+    /// </summary>
+    public static string? GetRegistrableDomain(string? host)
+    {
+        var h = Normalize(host);
+        if (!IsValidPattern(h) || h.IndexOf('*') >= 0 || h[0] == '=' || h[0] == '.')
+        {
+            return null;
+        }
+
+        var labels = h.Split('.');
+        if (labels.Length < 2) return null;
+
+        var last2 = $"{labels[^2]}.{labels[^1]}";
+        if (KnownMultiPartPublicSuffixes.Contains(last2))
+        {
+            return labels.Length >= 3 ? $"{labels[^3]}.{last2}" : null;
+        }
+
+        return last2;
+    }
 }

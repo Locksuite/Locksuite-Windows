@@ -22,7 +22,7 @@ public static class Program
 {
     public const string ServiceName = "LockSuiteService";
     public const string DisplayName = "LockSuite Filtering Service";
-    public const string Version = "0.6.3";
+    public const string Version = "0.6.4";
 
     public static int Main(string[] args)
     {
@@ -131,7 +131,9 @@ public static class Program
                         sp.GetRequiredService<ILogger<LockSuite.Service.CaptivePortal.CaptivePortalManager>>(),
                         sp.GetRequiredService<IWfpManager>(),
                         sp.GetRequiredService<DnsConfigurator>(),
-                        () => sp.GetRequiredService<DnsResolver>().IsListening));
+                        () => sp.GetRequiredService<DnsResolver>().IsListening,
+                        isHostAllowed: host => sp.GetRequiredService<ConfigManager>().IsAllowed(host),
+                        isHostHardBlocked: host => sp.GetRequiredService<ConfigManager>().IsHardBlocked(host)));
                 services.AddSingleton<NamedPipeServer>(sp => new NamedPipeServer(
                     sp.GetRequiredService<ILogger<NamedPipeServer>>(),
                     sp.GetRequiredService<ConfigManager>(),

@@ -24,6 +24,9 @@ public sealed class DnsResolver : IDisposable
     private readonly List<IPEndPoint> _upstreamEndpoints = new();
     private readonly List<IPEndPoint> _fallbackUpstreams = new();
     private readonly object _upstreamLock = new();
+    private DateTimeOffset _preferFallbackUntilUtc = DateTimeOffset.MinValue;
+    private int _upstreamTimeoutMs = UpstreamTimeoutMs;
+    private int _primaryWithFallbackTimeoutMs = PrimaryUpstreamWithFallbackTimeoutMs;
 
     private Socket? _listenerSocket;
     private Socket? _tcpListenerSocket;
@@ -48,8 +51,10 @@ public sealed class DnsResolver : IDisposable
     private const uint MaxCacheTtlSeconds = 300;
     private const int MaxCacheEntries = 2048;
     private const int UpstreamTimeoutMs = 3000;
+    private const int PrimaryUpstreamWithFallbackTimeoutMs = 1200;
     private const int TcpClientTimeoutMs = 5000;
     private const int MaxBindAttempts = 3;
+    private static readonly TimeSpan FallbackPreferenceDuration = TimeSpan.FromMinutes(3);
 
     private static readonly string[] DirectDomainsOrSubdomains =
     {
@@ -79,6 +84,7 @@ public sealed class DnsResolver : IDisposable
 
     /// <summary>True si el socket UDP esta efectivamente escuchando en 127.0.0.1:53.</summary>
     public bool IsListening { get; private set; }
+    internal int BoundPort => (_listenerSocket?.LocalEndPoint as IPEndPoint)?.Port ?? 0;
 
     public DnsResolver(
         ILogger<DnsResolver> logger,
@@ -113,6 +119,7 @@ public sealed class DnsResolver : IDisposable
         lock (_upstreamLock)
         {
             _fallbackUpstreams.Clear();
+            _preferFallbackUntilUtc = DateTimeOffset.MinValue;
             var seen = new HashSet<IPAddress>();
             foreach (var ip in dnsServers)
             {
@@ -132,6 +139,36 @@ public sealed class DnsResolver : IDisposable
                     _fallbackUpstreams.Add(new IPEndPoint(normalizedIp, 53));
                 }
             }
+        }
+    }
+
+    /// <summary>Restablece la prioridad de los DNS primarios (1.1.1.1 / 8.8.8.8) tras cambios de red o portal cautivo.</summary>
+    public void ResetUpstreamPreference()
+    {
+        lock (_upstreamLock)
+        {
+            _preferFallbackUntilUtc = DateTimeOffset.MinValue;
+        }
+    }
+
+    internal void ConfigureUpstreamsForTests(
+        IEnumerable<IPEndPoint> primaryUpstreams,
+        IEnumerable<IPEndPoint>? fallbackUpstreams = null,
+        int primaryWithFallbackTimeoutMs = 150,
+        int upstreamTimeoutMs = 500)
+    {
+        lock (_upstreamLock)
+        {
+            _upstreamEndpoints.Clear();
+            _upstreamEndpoints.AddRange(primaryUpstreams);
+            if (fallbackUpstreams != null)
+            {
+                _fallbackUpstreams.Clear();
+                _fallbackUpstreams.AddRange(fallbackUpstreams);
+            }
+            _primaryWithFallbackTimeoutMs = primaryWithFallbackTimeoutMs;
+            _upstreamTimeoutMs = upstreamTimeoutMs;
+            _preferFallbackUntilUtc = DateTimeOffset.MinValue;
         }
     }
 
@@ -767,20 +804,53 @@ public sealed class DnsResolver : IDisposable
         }
     }
 
-    private List<IPEndPoint> GetOrderedUpstreams()
+    private readonly record struct UpstreamAttempt(IPEndPoint Endpoint, bool IsFallback, int TimeoutMs);
+
+    private List<UpstreamAttempt> GetOrderedUpstreamAttempts()
     {
-        var list = new List<IPEndPoint>(_upstreamEndpoints);
+        List<IPEndPoint> primaries;
+        List<IPEndPoint> fallbacks;
+        bool preferFallback;
         lock (_upstreamLock)
         {
-            foreach (var fb in _fallbackUpstreams)
+            primaries = new List<IPEndPoint>(_upstreamEndpoints);
+            fallbacks = new List<IPEndPoint>(_fallbackUpstreams);
+            preferFallback = fallbacks.Count > 0 && DateTimeOffset.UtcNow < _preferFallbackUntilUtc;
+        }
+
+        int primaryTimeout = fallbacks.Count > 0 ? _primaryWithFallbackTimeoutMs : _upstreamTimeoutMs;
+        var result = new List<UpstreamAttempt>(primaries.Count + fallbacks.Count);
+        var seen = new HashSet<IPEndPoint>();
+
+        void AddRange(IEnumerable<IPEndPoint> source, AddressFamily family, bool isFallback, int timeoutMs)
+        {
+            foreach (var ep in source)
             {
-                if (!list.Contains(fb))
+                if (ep.AddressFamily == family && seen.Add(ep))
                 {
-                    list.Add(fb);
+                    result.Add(new UpstreamAttempt(ep, isFallback, timeoutMs));
                 }
             }
         }
-        return list;
+
+        if (preferFallback)
+        {
+            AddRange(fallbacks, AddressFamily.InterNetwork, true, _upstreamTimeoutMs);
+            AddRange(fallbacks, AddressFamily.InterNetworkV6, true, _upstreamTimeoutMs);
+            AddRange(primaries, AddressFamily.InterNetwork, false, primaryTimeout);
+            AddRange(primaries, AddressFamily.InterNetworkV6, false, primaryTimeout);
+        }
+        else
+        {
+            // En redes Wi-Fi que bloquean 1.1.1.1/8.8.8.8 y no tienen IPv6 operativo, probar los DNS
+            // IPv4 entregados por DHCP antes que los primarios IPv6 evita timeouts encadenados.
+            AddRange(primaries, AddressFamily.InterNetwork, false, primaryTimeout);
+            AddRange(fallbacks, AddressFamily.InterNetwork, true, _upstreamTimeoutMs);
+            AddRange(primaries, AddressFamily.InterNetworkV6, false, primaryTimeout);
+            AddRange(fallbacks, AddressFamily.InterNetworkV6, true, _upstreamTimeoutMs);
+        }
+
+        return result;
     }
 
     private async Task<byte[]?> QueryUpstreamAsync(byte[] queryData, CancellationToken token)
@@ -788,43 +858,65 @@ public sealed class DnsResolver : IDisposable
         if (queryData.Length < 2) return null;
         ushort queryTxId = (ushort)((queryData[0] << 8) | queryData[1]);
 
-        foreach (var upstream in GetOrderedUpstreams())
+        bool sawPrimaryFailure = false;
+        foreach (var attempt in GetOrderedUpstreamAttempts())
         {
+            if (token.IsCancellationRequested) break;
+            var upstream = attempt.Endpoint;
             try
             {
                 using var upstreamSocket = new Socket(upstream.AddressFamily, SocketType.Dgram, ProtocolType.Udp);
-                await upstreamSocket.ConnectAsync(upstream, token);
-                await upstreamSocket.SendAsync(queryData, SocketFlags.None, token);
+                using var ctsTimeout = CancellationTokenSource.CreateLinkedTokenSource(token);
+                ctsTimeout.CancelAfter(attempt.TimeoutMs);
+
+                await upstreamSocket.ConnectAsync(upstream, ctsTimeout.Token);
+                await upstreamSocket.SendAsync(queryData, SocketFlags.None, ctsTimeout.Token);
 
                 byte[] respBuffer = new byte[4096];
-                using var ctsTimeout = CancellationTokenSource.CreateLinkedTokenSource(token);
-                ctsTimeout.CancelAfter(UpstreamTimeoutMs);
-
                 int received = await upstreamSocket.ReceiveAsync(respBuffer, SocketFlags.None, ctsTimeout.Token);
                 if (received >= 12)
                 {
                     ushort respTxId = (ushort)((respBuffer[0] << 8) | respBuffer[1]);
                     if (respTxId == queryTxId)
                     {
+                        byte[]? finalResp;
                         bool isTruncated = (respBuffer[2] & 0x02) != 0;
                         if (isTruncated)
                         {
-                            byte[]? tcpResp = await QueryUpstreamTcpAsync(upstream, queryData, queryTxId, token);
-                            if (tcpResp != null)
+                            finalResp = await QueryUpstreamTcpAsync(upstream, queryData, queryTxId, _upstreamTimeoutMs, token);
+                            if (finalResp == null)
                             {
-                                return tcpResp;
+                                if (!attempt.IsFallback) sawPrimaryFailure = true;
+                                continue;
                             }
-                            continue;
+                        }
+                        else
+                        {
+                            finalResp = new byte[received];
+                            Buffer.BlockCopy(respBuffer, 0, finalResp, 0, received);
                         }
 
-                        byte[] response = new byte[received];
-                        Buffer.BlockCopy(respBuffer, 0, response, 0, received);
-                        return response;
+                        if (attempt.IsFallback && sawPrimaryFailure)
+                        {
+                            lock (_upstreamLock)
+                            {
+                                if (_fallbackUpstreams.Count > 0 && DateTimeOffset.UtcNow >= _preferFallbackUntilUtc)
+                                {
+                                    _preferFallbackUntilUtc = DateTimeOffset.UtcNow.Add(FallbackPreferenceDuration);
+                                    _logger.LogInformation(
+                                        "DNS primarios inaccesibles; priorizando DNS de la red ({Endpoint}) durante {Minutes} min.",
+                                        upstream, (int)FallbackPreferenceDuration.TotalMinutes);
+                                }
+                            }
+                        }
+
+                        return finalResp;
                     }
                 }
             }
             catch
             {
+                if (!attempt.IsFallback) sawPrimaryFailure = true;
                 // Intenta con el siguiente upstream
             }
         }
@@ -835,13 +927,14 @@ public sealed class DnsResolver : IDisposable
         IPEndPoint upstream,
         byte[] queryData,
         ushort expectedTxId,
+        int timeoutMs,
         CancellationToken token)
     {
         try
         {
             using var tcpSocket = new Socket(upstream.AddressFamily, SocketType.Stream, ProtocolType.Tcp);
             using var ctsTimeout = CancellationTokenSource.CreateLinkedTokenSource(token);
-            ctsTimeout.CancelAfter(UpstreamTimeoutMs);
+            ctsTimeout.CancelAfter(timeoutMs);
 
             await tcpSocket.ConnectAsync(upstream, ctsTimeout.Token);
             using var stream = new NetworkStream(tcpSocket, ownsSocket: false);

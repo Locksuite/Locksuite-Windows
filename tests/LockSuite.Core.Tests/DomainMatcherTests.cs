@@ -151,4 +151,18 @@ public class DomainMatcherTests
         Assert.False(DomainMatcher.MatchesAny(new[] { "google.com" }, "   "));
         Assert.False(DomainMatcher.MatchesAny(new[] { "", "   " }, "google.com"));
     }
+
+    [Theory]
+    [InlineData("accesowifi.telecentro.net.ar", "telecentro.net.ar")]
+    [InlineData("telecentro.net.ar", "telecentro.net.ar")]
+    [InlineData("sucursalvirtual.telecentro.com.ar", "telecentro.com.ar")]
+    [InlineData("a.b.example.com", "example.com")]
+    [InlineData("net.ar", null)]
+    [InlineData("com.ar", null)]
+    [InlineData("192.168.1.1", null)]
+    [InlineData("localhost", null)]
+    public void GetRegistrableDomain_RespectsPublicSuffixes(string host, string? expected)
+    {
+        Assert.Equal(expected, DomainMatcher.GetRegistrableDomain(host));
+    }
 }

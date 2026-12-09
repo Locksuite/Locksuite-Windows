@@ -528,8 +528,8 @@ public partial class MainWindow : Window
             if (!await EnsureAuthenticatedAsync()) return;
 
             var confirm = MessageBox.Show(this,
-                "Se abrirá una ventana de 5 minutos para que puedas entrar a la página de la red Wi-Fi (la de aceptar términos o poner la clave).\n\n" +
-                "Durante esa ventana se abre solo la red local, no internet: los sitios bloqueados siguen bloqueados. Al terminar, el filtro vuelve solo.\n\n¿Continuar?",
+                "Se abrirá una ventana de 5 minutos para que puedas entrar a la página de la red Wi-Fi (la de aceptar términos o iniciar sesión).\n\n" +
+                "Durante esa ventana se abre solo la red local y el portal cautivo, no internet: los sitios bloqueados siguen bloqueados. Al terminar, el filtro vuelve solo.\n\n¿Continuar?",
                 "Modo portal cautivo", MessageBoxButton.YesNo, MessageBoxImage.Question);
             if (confirm != MessageBoxResult.Yes) return;
         }

@@ -110,6 +110,7 @@ public sealed class WfpManager : IWfpManager
     {
         public ulong FilterId { get; init; }
         public IPAddress IpAddress { get; init; } = IPAddress.None;
+        public string LookupKey { get; init; } = string.Empty;
         public DateTimeOffset ExpiresAt { get; set; }
     }
 
@@ -306,16 +307,49 @@ public sealed class WfpManager : IWfpManager
 
     public ulong AllowIpTemporary(IPAddress ip, TimeSpan duration)
     {
-        if (ip == null || ip.Equals(IPAddress.None) || ip.Equals(IPAddress.Any) || ip.Equals(IPAddress.IPv6None))
+        if (!TryNormalizeDynamicIp(ip, out IPAddress normalizedIp))
             return 0;
 
-        string ipKey = ip.ToString();
+        return AllowRuleTemporaryCore(normalizedIp.ToString(), normalizedIp, null, null, duration);
+    }
+
+    public ulong AllowIpPortTemporary(IPAddress ip, ushort remotePort, byte protocol, TimeSpan duration)
+    {
+        if (remotePort == 0 || !TryNormalizeDynamicIp(ip, out IPAddress normalizedIp))
+            return 0;
+
+        string ruleKey = $"{normalizedIp}:{protocol}:{remotePort}";
+        return AllowRuleTemporaryCore(ruleKey, normalizedIp, remotePort, protocol, duration);
+    }
+
+    private static bool TryNormalizeDynamicIp(IPAddress? ip, out IPAddress normalizedIp)
+    {
+        normalizedIp = IPAddress.None;
+        if (ip == null) return false;
+        if (ip.IsIPv4MappedToIPv6) ip = ip.MapToIPv4();
+        if (ip.Equals(IPAddress.None) || ip.Equals(IPAddress.Any) ||
+            ip.Equals(IPAddress.IPv6None) || ip.Equals(IPAddress.IPv6Any))
+        {
+            return false;
+        }
+
+        normalizedIp = ip;
+        return true;
+    }
+
+    private ulong AllowRuleTemporaryCore(
+        string lookupKey,
+        IPAddress ip,
+        ushort? remotePort,
+        byte? protocol,
+        TimeSpan duration)
+    {
         var expiresAt = DateTimeOffset.UtcNow.Add(duration);
 
-        // 1. Fast-path atómico bajo _rulesLock: si la IP ya existe, extender TTL sin tocar WFP.
+        // 1. Fast-path atómico bajo _rulesLock: si la regla ya existe, extender TTL sin tocar WFP.
         lock (_rulesLock)
         {
-            if (_ipToFilterId.TryGetValue(ipKey, out ulong existingFilterId) &&
+            if (_ipToFilterId.TryGetValue(lookupKey, out ulong existingFilterId) &&
                 _dynamicRules.TryGetValue(existingFilterId, out var existingInfo))
             {
                 if (expiresAt > existingInfo.ExpiresAt)
@@ -336,7 +370,7 @@ public sealed class WfpManager : IWfpManager
             if (!_isSimulationMode && targetHandle != IntPtr.Zero)
             {
                 useKernel = true;
-                filterId = AddIpFilter(ip, targetHandle, out uint addStatus);
+                filterId = AddIpOrPortFilter(ip, remotePort, protocol, targetHandle, out uint addStatus);
                 if (filterId == 0 && usingSecondaryDynamic &&
                     (addStatus == WfpConstants.FWP_E_INCOMPATIBLE_LIFETIME || addStatus == WfpConstants.FWP_E_WRONG_SESSION))
                 {
@@ -347,7 +381,7 @@ public sealed class WfpManager : IWfpManager
                     _dynamicEngineHandle = IntPtr.Zero;
                     if (_engineHandle != IntPtr.Zero)
                     {
-                        filterId = AddIpFilter(ip, _engineHandle, out _);
+                        filterId = AddIpOrPortFilter(ip, remotePort, protocol, _engineHandle, out _);
                     }
                 }
             }
@@ -368,7 +402,7 @@ public sealed class WfpManager : IWfpManager
         // 3. Registrar atómicamente bajo _rulesLock, resolviendo carreras y límite MaxDynamicRules.
         lock (_rulesLock)
         {
-            if (_ipToFilterId.TryGetValue(ipKey, out ulong winnerFilterId) &&
+            if (_ipToFilterId.TryGetValue(lookupKey, out ulong winnerFilterId) &&
                 _dynamicRules.TryGetValue(winnerFilterId, out var winnerInfo))
             {
                 if (expiresAt > winnerInfo.ExpiresAt)
@@ -395,10 +429,10 @@ public sealed class WfpManager : IWfpManager
 
                     if (_dynamicRules.TryRemove(oldest.FilterId, out _))
                     {
-                        string oldIpKey = oldest.IpAddress.ToString();
-                        if (_ipToFilterId.TryGetValue(oldIpKey, out ulong cur) && cur == oldest.FilterId)
+                        string oldKey = string.IsNullOrEmpty(oldest.LookupKey) ? oldest.IpAddress.ToString() : oldest.LookupKey;
+                        if (_ipToFilterId.TryGetValue(oldKey, out ulong cur) && cur == oldest.FilterId)
                         {
-                            _ipToFilterId.TryRemove(oldIpKey, out _);
+                            _ipToFilterId.TryRemove(oldKey, out _);
                         }
                         if (useKernel)
                         {
@@ -412,13 +446,14 @@ public sealed class WfpManager : IWfpManager
                 {
                     FilterId = filterId,
                     IpAddress = ip,
+                    LookupKey = lookupKey,
                     ExpiresAt = expiresAt
                 };
                 _dynamicRules[filterId] = info;
-                _ipToFilterId[ipKey] = filterId;
+                _ipToFilterId[lookupKey] = filterId;
 
-                _logger.LogDebug("Regla WFP dinámica agregada: IP={IP}, Duración={Seconds}s, FilterId={Id}",
-                    ipKey, duration.TotalSeconds, filterId);
+                _logger.LogDebug("Regla WFP dinámica agregada: Key={Key}, Duración={Seconds}s, FilterId={Id}",
+                    lookupKey, duration.TotalSeconds, filterId);
             }
         }
 
@@ -513,10 +548,10 @@ public sealed class WfpManager : IWfpManager
     {
         if (_dynamicRules.TryRemove(filterId, out var info))
         {
-            string ipKey = info.IpAddress.ToString();
-            if (_ipToFilterId.TryGetValue(ipKey, out ulong currentId) && currentId == filterId)
+            string lookupKey = string.IsNullOrEmpty(info.LookupKey) ? info.IpAddress.ToString() : info.LookupKey;
+            if (_ipToFilterId.TryGetValue(lookupKey, out ulong currentId) && currentId == filterId)
             {
-                _ipToFilterId.TryRemove(ipKey, out _);
+                _ipToFilterId.TryRemove(lookupKey, out _);
             }
             return info;
         }
@@ -1194,14 +1229,53 @@ public sealed class WfpManager : IWfpManager
         }
     }
 
-    private static ulong AddIpFilter(IPAddress ip, IntPtr engineHandle, out uint status)
+    private static void AppendPortAndProtocolConditions(
+        List<FWPM_FILTER_CONDITION0> conditions,
+        ushort? remotePort,
+        byte? protocol)
     {
+        if (!remotePort.HasValue || !protocol.HasValue) return;
+
+        conditions.Add(new FWPM_FILTER_CONDITION0
+        {
+            fieldKey = WfpConstants.FWPM_CONDITION_IP_REMOTE_PORT,
+            matchType = WfpConstants.FWP_MATCH_EQUAL,
+            conditionValue = new FWP_CONDITION_VALUE0
+            {
+                type = WfpConstants.FWP_UINT16,
+                uint16 = remotePort.Value
+            }
+        });
+        conditions.Add(new FWPM_FILTER_CONDITION0
+        {
+            fieldKey = WfpConstants.FWPM_CONDITION_IP_PROTOCOL,
+            matchType = WfpConstants.FWP_MATCH_EQUAL,
+            conditionValue = new FWP_CONDITION_VALUE0
+            {
+                type = WfpConstants.FWP_UINT8,
+                uint8 = protocol.Value
+            }
+        });
+    }
+
+    private static ulong AddIpOrPortFilter(
+        IPAddress ip,
+        ushort? remotePort,
+        byte? protocol,
+        IntPtr engineHandle,
+        out uint status)
+    {
+        bool hasPort = remotePort.HasValue && protocol.HasValue;
+        string desc = hasPort
+            ? "Regla dinámica temporal acotada por puerto (portal cautivo)"
+            : "Regla dinámica temporal abierta por resolución DNS permitida";
+
         if (ip.AddressFamily == AddressFamily.InterNetwork)
         {
             byte[] bytes = ip.GetAddressBytes();
             uint ipv4HostOrder = ((uint)bytes[0] << 24) | ((uint)bytes[1] << 16) | ((uint)bytes[2] << 8) | bytes[3];
 
-            var conditions = new[]
+            var conditions = new List<FWPM_FILTER_CONDITION0>(3)
             {
                 new FWPM_FILTER_CONDITION0
                 {
@@ -1214,13 +1288,17 @@ public sealed class WfpManager : IWfpManager
                     }
                 }
             };
+            AppendPortAndProtocolConditions(conditions, remotePort, protocol);
+
+            string name = hasPort
+                ? $"LockSuite Allow {ip}:{remotePort!.Value}/{protocol!.Value}"
+                : $"LockSuite Allow IP {ip}";
 
             status = AddFilterCore(
                 engineHandle, Guid.NewGuid(),
-                $"LockSuite Allow IP {ip}",
-                "Regla dinámica temporal abierta por resolución DNS permitida",
+                name, desc,
                 WfpConstants.FWPM_LAYER_ALE_AUTH_CONNECT_V4,
-                100, WfpConstants.FWP_ACTION_PERMIT, conditions, out ulong id);
+                100, WfpConstants.FWP_ACTION_PERMIT, conditions.ToArray(), out ulong id);
             return status == 0 ? id : 0;
         }
         else if (ip.AddressFamily == AddressFamily.InterNetworkV6)
@@ -1231,7 +1309,7 @@ public sealed class WfpManager : IWfpManager
             {
                 Marshal.Copy(bytes, 0, byte16Ptr, 16);
 
-                var conditions = new[]
+                var conditions = new List<FWPM_FILTER_CONDITION0>(3)
                 {
                     new FWPM_FILTER_CONDITION0
                     {
@@ -1244,13 +1322,17 @@ public sealed class WfpManager : IWfpManager
                         }
                     }
                 };
+                AppendPortAndProtocolConditions(conditions, remotePort, protocol);
+
+                string name = hasPort
+                    ? $"LockSuite Allow IPv6 [{ip}]:{remotePort!.Value}/{protocol!.Value}"
+                    : $"LockSuite Allow IPv6 {ip}";
 
                 status = AddFilterCore(
                     engineHandle, Guid.NewGuid(),
-                    $"LockSuite Allow IPv6 {ip}",
-                    "Regla dinámica temporal abierta por resolución DNS permitida",
+                    name, desc,
                     WfpConstants.FWPM_LAYER_ALE_AUTH_CONNECT_V6,
-                    100, WfpConstants.FWP_ACTION_PERMIT, conditions, out ulong id);
+                    100, WfpConstants.FWP_ACTION_PERMIT, conditions.ToArray(), out ulong id);
                 return status == 0 ? id : 0;
             }
             finally
@@ -1280,10 +1362,10 @@ public sealed class WfpManager : IWfpManager
             {
                 if (now >= rule.ExpiresAt && _dynamicRules.TryRemove(rule.FilterId, out var info))
                 {
-                    string ipKey = info.IpAddress.ToString();
-                    if (_ipToFilterId.TryGetValue(ipKey, out ulong cur) && cur == rule.FilterId)
+                    string lookupKey = string.IsNullOrEmpty(info.LookupKey) ? info.IpAddress.ToString() : info.LookupKey;
+                    if (_ipToFilterId.TryGetValue(lookupKey, out ulong cur) && cur == rule.FilterId)
                     {
-                        _ipToFilterId.TryRemove(ipKey, out _);
+                        _ipToFilterId.TryRemove(lookupKey, out _);
                     }
                     removed ??= new List<(ulong, IPAddress)>();
                     removed.Add((rule.FilterId, info.IpAddress));

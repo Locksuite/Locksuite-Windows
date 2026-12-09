@@ -622,7 +622,7 @@
                                 BorderBrush="#E2E8F0" BorderThickness="1">
                             <StackPanel>
                                 <TextBlock Text="Wi-Fi de hotel / portal cautivo" FontSize="15" FontWeight="SemiBold" Foreground="#0F172A"/>
-                                <TextBlock Text="Si al conectarte a una red Wi-Fi (hotel, café, aeropuerto) no aparece la página para aceptar los términos o poner la clave, abrí una ventana corta para poder autenticarte. Se abre solo la red local (no internet) y el filtro vuelve solo al terminar. Requiere la contraseña del tutor."
+                                <TextBlock Text="Si al conectarte a una red Wi-Fi (hotel, café, aeropuerto, Wi-Fi en la calle) no aparece la página para aceptar los términos o iniciar sesión, abrí una ventana corta para poder autenticarte. Se abre solo la red local y la página del portal (no internet) y el filtro vuelve solo al terminar. Requiere la contraseña del tutor."
                                            FontSize="12" Foreground="#64748B" Margin="0,4,0,12" TextWrapping="Wrap"/>
                                 <Button Content="Abrir modo portal cautivo (5 min)" Width="260" Height="32"
                                         HorizontalAlignment="Left" Background="#2563EB" Foreground="White"

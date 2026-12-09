@@ -252,4 +252,86 @@ public class WfpManagerTests : IDisposable
         Assert.Contains("ActiveDynamicRulesCount=1", report);
         Assert.Contains("AllowLocalNetwork=", report);
     }
+
+    [Fact]
+    public void AllowIpPortTemporary_CreatesDistinctRulesPerPortAndProtocol_AndCleansLookupKeyOnRemove()
+    {
+        var ip = IPAddress.Parse("200.115.192.29");
+        ulong udpDnsId = _manager.AllowIpPortTemporary(ip, 53, WfpConstants.IPPROTO_UDP, TimeSpan.FromSeconds(60));
+        ulong tcpDnsId = _manager.AllowIpPortTemporary(ip, 53, WfpConstants.IPPROTO_TCP, TimeSpan.FromSeconds(60));
+        ulong httpsId = _manager.AllowIpPortTemporary(ip, 443, WfpConstants.IPPROTO_TCP, TimeSpan.FromSeconds(60));
+        ulong fullIpId = _manager.AllowIpTemporary(ip, TimeSpan.FromSeconds(60));
+
+        Assert.Equal(4, _manager.ActiveDynamicRulesCount);
+        Assert.Equal(4, new[] { udpDnsId, tcpDnsId, httpsId, fullIpId }.Distinct().Count());
+
+        // Repetir mismo (IP, puerto, protocolo) deduplica y extiende TTL
+        ulong sameUdpId = _manager.AllowIpPortTemporary(ip, 53, WfpConstants.IPPROTO_UDP, TimeSpan.FromSeconds(120));
+        Assert.Equal(udpDnsId, sameUdpId);
+        Assert.Equal(4, _manager.ActiveDynamicRulesCount);
+
+        // Revocar las reglas de puerto 53 limpia también la clave compuesta en _ipToFilterId
+        _manager.RemoveDynamicRules(new[] { udpDnsId, tcpDnsId });
+        Assert.Equal(2, _manager.ActiveDynamicRulesCount);
+
+        ulong readdedUdpId = _manager.AllowIpPortTemporary(ip, 53, WfpConstants.IPPROTO_UDP, TimeSpan.FromSeconds(60));
+        Assert.NotEqual(udpDnsId, readdedUdpId);
+        Assert.Equal(3, _manager.ActiveDynamicRulesCount);
+    }
+
+    [Fact]
+    public async Task AllowIpPortTemporary_ConcurrentSameIpPort_DeduplicatesAtomically()
+    {
+        var ip = IPAddress.Parse("200.115.192.30");
+        using var startGate = new ManualResetEventSlim(false);
+
+        var tasks = Enumerable.Range(0, 40).Select(i => Task.Run(() =>
+        {
+            startGate.Wait();
+            return _manager.AllowIpPortTemporary(ip, 53, WfpConstants.IPPROTO_UDP, TimeSpan.FromSeconds(60 + i));
+        })).ToArray();
+
+        startGate.Set();
+        ulong[] ids = await Task.WhenAll(tasks);
+
+        Assert.Equal(1, _manager.ActiveDynamicRulesCount);
+        Assert.All(ids, id => Assert.NotEqual(0ul, id));
+        Assert.Single(ids.Distinct());
+    }
+
+    [Fact]
+    public void AllowIpPortTemporary_ExceedingMaxDynamicRules_EvictsAndCleansCompositeLookupKey()
+    {
+        ulong firstId = 0;
+        int total = WfpManager.MaxDynamicRules + 10;
+
+        for (int i = 0; i < total; i++)
+        {
+            var ip = new IPAddress(new byte[] { 198, 19, (byte)(i >> 8), (byte)(i & 0xFF) });
+            ulong id = _manager.AllowIpPortTemporary(ip, 443, WfpConstants.IPPROTO_TCP, TimeSpan.FromSeconds(60 + i));
+            if (i == 0) firstId = id;
+        }
+
+        Assert.Equal(WfpManager.MaxDynamicRules, _manager.ActiveDynamicRulesCount);
+
+        ulong readdedFirstId = _manager.AllowIpPortTemporary(
+            new IPAddress(new byte[] { 198, 19, 0, 0 }),
+            443,
+            WfpConstants.IPPROTO_TCP,
+            TimeSpan.FromSeconds(5000));
+        Assert.NotEqual(firstId, readdedFirstId);
+    }
+
+    [Fact]
+    public void AllowIpPortTemporary_RejectsPortZeroAndNormalizesIpv4MappedIpv6()
+    {
+        Assert.Equal(0ul, _manager.AllowIpPortTemporary(IPAddress.Parse("200.115.192.29"), 0, WfpConstants.IPPROTO_TCP, TimeSpan.FromSeconds(60)));
+        Assert.Equal(0ul, _manager.AllowIpPortTemporary(IPAddress.Any, 53, WfpConstants.IPPROTO_UDP, TimeSpan.FromSeconds(60)));
+        Assert.Equal(0, _manager.ActiveDynamicRulesCount);
+
+        ulong v4Id = _manager.AllowIpPortTemporary(IPAddress.Parse("200.115.192.29"), 53, WfpConstants.IPPROTO_UDP, TimeSpan.FromSeconds(60));
+        ulong mappedId = _manager.AllowIpPortTemporary(IPAddress.Parse("::ffff:200.115.192.29"), 53, WfpConstants.IPPROTO_UDP, TimeSpan.FromSeconds(120));
+        Assert.Equal(v4Id, mappedId);
+        Assert.Equal(1, _manager.ActiveDynamicRulesCount);
+    }
 }

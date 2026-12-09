@@ -1,4 +1,5 @@
 using System;
+using System.Net.NetworkInformation;
 using System.Threading;
 using System.Threading.Tasks;
 using LockSuite.Service.CaptivePortal;
@@ -28,6 +29,9 @@ public sealed class Worker : BackgroundService
     private readonly SniProxy? _sniProxy;
     private readonly CaptivePortalManager? _captivePortal;
     private readonly bool _testWfpMode;
+    private readonly object _networkChangeLock = new();
+    private Timer? _networkChangeTimer;
+    private bool _networkWatchStopped;
 
     public Worker(
         ILogger<Worker> logger,
@@ -74,6 +78,12 @@ public sealed class Worker : BackgroundService
         // 2. Capturar DNS originales del adaptador ANTES de aplicar NRPT (fallback en redes que bloquean 1.1.1.1/8.8.8.8)
         var systemDns = _dnsConfigurator.CaptureCurrentDnsServers();
         _dnsResolver.SetFallbackUpstreams(systemDns);
+        NetworkChange.NetworkAddressChanged += OnNetworkAddressChanged;
+        NetworkChange.NetworkAvailabilityChanged += OnNetworkAvailabilityChanged;
+        if (_captivePortal != null)
+        {
+            _captivePortal.Ended += OnCaptivePortalEnded;
+        }
 
         // 3. Iniciar proxy SNI transparente (Fase 2) y enlazarlo al resolutor DNS
         if (_sniProxy != null)
@@ -165,6 +175,18 @@ public sealed class Worker : BackgroundService
         _logger.LogInformation("Deteniendo LockSuite Windows Service (parada ordenada)...");
 
         _configManager.ConfigChangedDetailed -= OnConfigChangedDetailed;
+        NetworkChange.NetworkAddressChanged -= OnNetworkAddressChanged;
+        NetworkChange.NetworkAvailabilityChanged -= OnNetworkAvailabilityChanged;
+        if (_captivePortal != null)
+        {
+            _captivePortal.Ended -= OnCaptivePortalEnded;
+        }
+        lock (_networkChangeLock)
+        {
+            _networkWatchStopped = true;
+            _networkChangeTimer?.Dispose();
+            _networkChangeTimer = null;
+        }
 
         // 0. Detener timer de portal cautivo antes de revertir NRPT (evita carrera en apagado)
         try { _captivePortal?.Dispose(); } catch { }
@@ -189,5 +211,50 @@ public sealed class Worker : BackgroundService
 
         _logger.LogInformation("LockSuite Windows Service detenido correctamente. Conectividad restaurada.");
         return base.StopAsync(cancellationToken);
+    }
+
+    private void OnNetworkAddressChanged(object? sender, EventArgs e) => ScheduleNetworkDnsRefresh();
+
+    private void OnNetworkAvailabilityChanged(object? sender, NetworkAvailabilityEventArgs e) => ScheduleNetworkDnsRefresh();
+
+    private void OnCaptivePortalEnded()
+    {
+        _dnsResolver.ResetUpstreamPreference();
+        ScheduleNetworkDnsRefresh(delayMs: 500);
+    }
+
+    private void ScheduleNetworkDnsRefresh(int delayMs = 1500)
+    {
+        // Debounce para esperar a que DHCP termine de entregar IP/DNS al cambiar de red Wi-Fi.
+        lock (_networkChangeLock)
+        {
+            if (_networkWatchStopped) return;
+            _networkChangeTimer?.Dispose();
+            _networkChangeTimer = new Timer(_ => RefreshSystemDnsFallbacks(), null, delayMs, Timeout.Infinite);
+        }
+    }
+
+    private void RefreshSystemDnsFallbacks()
+    {
+        lock (_networkChangeLock)
+        {
+            if (_networkWatchStopped) return;
+        }
+
+        try
+        {
+            var systemDns = _dnsConfigurator.CaptureCurrentDnsServers();
+            _dnsResolver.SetFallbackUpstreams(systemDns);
+            _dnsResolver.ClearUpstreamCache();
+            _dnsConfigurator.FlushDnsCache();
+
+            _logger.LogInformation(
+                "Cambio de red detectado: DNS fallback actualizados ({Count} servidores).",
+                systemDns.Count);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "Error al refrescar los servidores DNS tras cambio de red.");
+        }
     }
 }

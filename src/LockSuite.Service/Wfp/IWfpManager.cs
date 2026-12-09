@@ -16,6 +16,8 @@ public interface IWfpManager : IDisposable
     void Initialize(bool failClosed, bool allowLocalNetwork);
     void SetAllowLocalNetwork(bool enabled);
     ulong AllowIpTemporary(IPAddress ip, TimeSpan duration);
+    ulong AllowIpPortTemporary(IPAddress ip, ushort remotePort, byte protocol, TimeSpan duration)
+        => AllowIpTemporary(ip, duration);
     void RemoveDynamicRule(ulong filterId);
     void RemoveDynamicRules(IEnumerable<ulong> filterIds);
     void RemoveAllDynamicRules();
