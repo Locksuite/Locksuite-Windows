@@ -47,6 +47,8 @@ public sealed class MainViewModel : ViewModelBase
     private string? _sessionToken;
     private string _statusMessage = "Conectando al servicio LockSuite...";
     private string _activeTab = "Estado";
+    private WindowsServiceState _serviceState = WindowsServiceState.Unknown;
+    private string? _lastIpcError;
 
     /// <summary>Se dispara (una vez) cuando la prueba venció y espera la decisión del usuario.</summary>
     public event Action? TrialAwaitingDecision;
@@ -232,7 +234,16 @@ public sealed class MainViewModel : ViewModelBase
     {
         get
         {
-            if (!IsConnected) return "Sin conexión con el servicio LockSuite";
+            if (!IsConnected)
+            {
+                return _serviceState switch
+                {
+                    WindowsServiceState.NotInstalled => "Servicio LockSuite no instalado",
+                    WindowsServiceState.Stopped => "Servicio LockSuite detenido",
+                    WindowsServiceState.StartPending => "Iniciando servicio LockSuite...",
+                    _ => "Sin conexión con el servicio LockSuite"
+                };
+            }
             if (IsSimulationMode) return "Modo Simulación — Sin Filtrado Real";
             if (!IsWfpActive) return "Filtro WFP Inactivo — Protección Detenida";
             if (IsDnsDown) return "Resolutor DNS Detenido — Red Bloqueada";
@@ -245,7 +256,22 @@ public sealed class MainViewModel : ViewModelBase
         get
         {
             if (!IsConnected)
-                return "No se pudo contactar al servicio LockSuite. Verificá que LockSuiteService esté en ejecución.";
+            {
+                return _serviceState switch
+                {
+                    WindowsServiceState.NotInstalled =>
+                        "El servicio de Windows LockSuiteService no está instalado (ERROR 1060). Ejecutá el instalador de LockSuite nuevamente como Administrador para registrar el servicio.",
+                    WindowsServiceState.Stopped =>
+                        "El servicio LockSuiteService está instalado pero detenido. Inicialo como Administrador (sc start LockSuiteService) o reiniciá el equipo.",
+                    WindowsServiceState.StartPending =>
+                        "LockSuiteService está iniciando en segundo plano. Esperá unos segundos y volvé a actualizar.",
+                    WindowsServiceState.Running when !string.IsNullOrWhiteSpace(_lastIpcError) =>
+                        $"LockSuiteService está en ejecución, pero falló la comunicación IPC: {_lastIpcError}",
+                    _ => !string.IsNullOrWhiteSpace(_lastIpcError)
+                        ? $"No se pudo contactar al servicio LockSuite ({_lastIpcError}). Verificá que LockSuiteService esté instalado y en ejecución."
+                        : "No se pudo contactar al servicio LockSuite. Verificá que LockSuiteService esté en ejecución."
+                };
+            }
             if (IsSimulationMode)
                 return "El servicio no pudo aplicar los filtros WFP por falta de privilegios de administrador. La navegación no está protegida.";
             if (!IsWfpActive)
@@ -256,11 +282,25 @@ public sealed class MainViewModel : ViewModelBase
         }
     }
 
+    public string DisconnectedBannerText => _serviceState switch
+    {
+        WindowsServiceState.NotInstalled =>
+            "El servicio LockSuiteService NO está instalado en Windows (ERROR 1060). La navegación no está siendo filtrada. Reinstalá LockSuite como Administrador.",
+        WindowsServiceState.Stopped =>
+            "El servicio LockSuiteService está detenido. Inicialo como Administrador o reiniciá el equipo para reactivar el filtrado.",
+        WindowsServiceState.StartPending =>
+            "El servicio LockSuiteService está iniciando. Esperá unos segundos...",
+        WindowsServiceState.Running when !string.IsNullOrWhiteSpace(_lastIpcError) =>
+            $"LockSuiteService está corriendo, pero rechazó o falló la conexión IPC: {_lastIpcError}",
+        _ => "Sin conexión con el servicio LockSuite. El estado mostrado puede no reflejar la protección real. Verifique que el servicio esté en ejecución."
+    };
+
     private void RaiseHeroPropertiesChanged()
     {
         OnPropertyChanged(nameof(HeroBannerBackground));
         OnPropertyChanged(nameof(HeroBannerTitle));
         OnPropertyChanged(nameof(HeroBannerSubtitle));
+        OnPropertyChanged(nameof(DisconnectedBannerText));
     }
 
     public bool LearningMode
@@ -422,9 +462,11 @@ public sealed class MainViewModel : ViewModelBase
         if (Interlocked.Exchange(ref _refreshing, 1) == 1) return;
         try
         {
-            var status = await _client.GetStatusAsync();
+            var (status, ipcError) = await _client.GetStatusDetailedAsync();
             if (status != null)
             {
+                _serviceState = WindowsServiceState.Running;
+                _lastIpcError = null;
                 IsConnected = true;
                 IsWfpActive = status.IsWfpActive;
                 IsSimulationMode = status.IsSimulationMode;
@@ -457,10 +499,19 @@ public sealed class MainViewModel : ViewModelBase
             }
             else
             {
-                // Sin servicio: la ventana se muestra igual al instante. No se encadenan mas consultas
-                // (cada una esperaria otro timeout); se reintenta en el proximo ciclo del temporizador.
+                // Sin servicio: la ventana se muestra igual al instante y consulta al SCM qué pasa
+                // (no instalado vs detenido vs error IPC). No se encadenan mas consultas por el pipe.
+                _serviceState = WindowsServiceProbe.QueryState();
+                _lastIpcError = ipcError;
                 IsConnected = false;
-                StatusMessage = "Servicio LockSuite detenido o inaccesible";
+                RaiseHeroPropertiesChanged();
+                StatusMessage = _serviceState switch
+                {
+                    WindowsServiceState.NotInstalled => "Servicio LockSuite no instalado (ERROR 1060)",
+                    WindowsServiceState.Stopped => "Servicio LockSuite detenido",
+                    WindowsServiceState.StartPending => "Iniciando servicio LockSuite...",
+                    _ => "Servicio LockSuite detenido o inaccesible"
+                };
                 return;
             }
 

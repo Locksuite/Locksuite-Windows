@@ -281,12 +281,13 @@ public sealed class SniProxy : IDisposable
                 handshakeStream.GetBuffer().AsSpan(0, (int)handshakeStream.Length));
 
             if (!parseResult.IsClientHello ||
-                parseResult.HasEch ||
+                parseResult.HasBlockedEch ||
                 string.IsNullOrWhiteSpace(parseResult.HostName))
             {
                 Interlocked.Increment(ref _blockedConnections);
-                _logger.LogInformation("SNI Proxy bloqueó conexión HTTPS sin SNI válido o con ECH (IsHello={Hello}, ECH={Ech})",
-                    parseResult.IsClientHello, parseResult.HasEch);
+                _logger.LogInformation(
+                    "SNI Proxy bloqueó conexión HTTPS sin SNI válido o con ECH/ESNI no permitido (IsHello={Hello}, ECH={Ech}, BlockedEch={BlockedEch})",
+                    parseResult.IsClientHello, parseResult.HasEch, parseResult.HasBlockedEch);
                 return;
             }
 
@@ -544,6 +545,7 @@ public sealed class SniProxy : IDisposable
         CancellationToken token)
     {
         using var relayCts = CancellationTokenSource.CreateLinkedTokenSource(token);
+        long lastActivityTicks = Environment.TickCount64;
 
         async Task PumpAsync(string dir, NetworkStream src, NetworkStream dst, Socket dstSocket)
         {
@@ -555,6 +557,7 @@ public sealed class SniProxy : IDisposable
                 {
                     int n = await src.ReadAsync(buf, relayCts.Token);
                     if (n <= 0) break;
+                    Volatile.Write(ref lastActivityTicks, Environment.TickCount64);
                     total += n;
                     await dst.WriteAsync(buf.AsMemory(0, n), relayCts.Token);
                     await dst.FlushAsync(relayCts.Token);
@@ -563,7 +566,7 @@ public sealed class SniProxy : IDisposable
             }
             catch (OperationCanceledException)
             {
-                // Timeout de drenado o apagado del servicio
+                // Timeout de inactividad o apagado del servicio
             }
             catch (Exception ex)
             {
@@ -578,9 +581,32 @@ public sealed class SniProxy : IDisposable
         var t1 = PumpAsync("C->U", clientStream, upstreamStream, upstreamSocket);
         var t2 = PumpAsync("U->C", upstreamStream, clientStream, clientSocket);
         await Task.WhenAny(t1, t2);
-        // Dar margen para drenar el sentido restante y luego evitar sockets colgados indefinidamente
-        relayCts.CancelAfter(TimeSpan.FromSeconds(5));
-        await Task.WhenAll(t1, t2);
+
+        // Esperar al sentido restante mientras siga habiendo actividad; si queda colgado sin bytes
+        // por más de 10 s tras el cierre del primer sentido, cancelar para liberar el socket.
+        var allTask = Task.WhenAll(t1, t2);
+        while (!allTask.IsCompleted && !token.IsCancellationRequested)
+        {
+            long idleMs = Environment.TickCount64 - Volatile.Read(ref lastActivityTicks);
+            long remainingWait = 10_000 - idleMs;
+            if (remainingWait <= 0)
+            {
+                relayCts.Cancel();
+                break;
+            }
+
+            try
+            {
+                var delayTask = Task.Delay((int)Math.Clamp(remainingWait, 200, 10_000), token);
+                await Task.WhenAny(allTask, delayTask);
+            }
+            catch (OperationCanceledException)
+            {
+                break;
+            }
+        }
+
+        try { await allTask; } catch (OperationCanceledException) { }
     }
 
     private static int FindHeaderTerminator(byte[] buffer, int length)

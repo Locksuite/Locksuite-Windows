@@ -7,7 +7,7 @@
 ; Luego compilar este script con ISCC.
 
 #define MyAppName "LockSuite Windows"
-#define MyAppVersion "0.6.4"
+#define MyAppVersion "0.6.5"
 #define MyAppPublisher "LockSuite Community"
 #define MyAppURL "https://github.com/Locksuite/Locksuite-Windows"
 #define MyAppExeName "LockSuite.UI.exe"
@@ -51,6 +51,7 @@ Source: "publish\service\*"; DestDir: "{app}\service"; Flags: ignoreversion recu
 Source: "publish\ui\*"; DestDir: "{app}\ui"; Flags: ignoreversion recursesubdirs createallsubdirs
 
 [Dirs]
+Name: "{app}\service"; Permissions: system-full admins-full
 Name: "{commonappdata}\LockSuite"; Permissions: system-full admins-full
 Name: "{commonappdata}\LockSuite\config"; Permissions: system-full admins-full
 Name: "{commonappdata}\LockSuite\logs"; Permissions: system-full admins-full
@@ -75,6 +76,8 @@ Root: HKLM; Subkey: "SYSTEM\CurrentControlSet\Control\SafeBoot\Network\LockSuite
 ; Se quitan al desinstalar (uninsdeletevalue), dejando el navegador como estaba.
 Root: HKLM; Subkey: "SOFTWARE\Policies\Google\Chrome"; ValueType: string; ValueName: "DnsOverHttpsMode"; ValueData: "off"; Flags: uninsdeletevalue
 Root: HKLM; Subkey: "SOFTWARE\Policies\Microsoft\Edge"; ValueType: string; ValueName: "DnsOverHttpsMode"; ValueData: "off"; Flags: uninsdeletevalue
+Root: HKLM; Subkey: "SOFTWARE\Policies\Google\Chrome"; ValueType: dword; ValueName: "EncryptedClientHelloEnabled"; ValueData: "0"; Flags: uninsdeletevalue
+Root: HKLM; Subkey: "SOFTWARE\Policies\Microsoft\Edge"; ValueType: dword; ValueName: "EncryptedClientHelloEnabled"; ValueData: "0"; Flags: uninsdeletevalue
 Root: HKLM; Subkey: "SOFTWARE\Policies\Mozilla\Firefox\DNSOverHTTPS"; ValueType: dword; ValueName: "Enabled"; ValueData: "0"; Flags: uninsdeletevalue
 Root: HKLM; Subkey: "SOFTWARE\Policies\Mozilla\Firefox\DNSOverHTTPS"; ValueType: dword; ValueName: "Locked"; ValueData: "1"; Flags: uninsdeletevalue uninsdeletekeyifempty
 
@@ -189,18 +192,123 @@ begin
   end;
 end;
 
+procedure AppendInstallLog(const Msg: String);
+var
+  logDir, logFile, line: String;
+begin
+  try
+    logDir := ExpandConstant('{commonappdata}\LockSuite\logs');
+    ForceDirectories(logDir);
+    logFile := logDir + '\install.log';
+    line := GetDateTimeString('yyyy-mm-dd hh:nn:ss', '-', ':') + ' ' + Msg + #13#10;
+    SaveStringToFile(logFile, Utf8Encode(line), True);
+  except
+  end;
+end;
+
+function DirectoryHasEntries(const Dir: String): Boolean;
+var
+  FindRec: TFindRec;
+begin
+  Result := False;
+  if not DirExists(Dir) then Exit;
+  if FindFirst(Dir + '\*', FindRec) then
+  begin
+    try
+      repeat
+        if (FindRec.Name <> '.') and (FindRec.Name <> '..') then
+        begin
+          Result := True;
+          Break;
+        end;
+      until not FindNext(FindRec);
+    finally
+      FindClose(FindRec);
+    end;
+  end;
+end;
+
+{ Aplica ACL restrictiva (solo SYSTEM y Administradores) en DOS pasos:
+  1) /inheritance:r + /grant:r SIN /T sobre la carpeta raiz
+  2) \*" /reset /T si la carpeta contiene elementos, para que hereden la ACL (en Windows,
+     combinar /inheritance:r + /grant:r + /T en un solo comando vacia la DACL de archivos existentes). }
+function ApplyRestrictedAcl(const Dir: String): Boolean;
+var
+  icaclsExe: String;
+  rc: Integer;
+  ok1, ok2: Boolean;
+begin
+  Result := False;
+  if not DirExists(Dir) then Exit;
+  icaclsExe := ExpandConstant('{sys}\icacls.exe');
+
+  ok1 := Exec(icaclsExe, '"' + Dir + '" /inheritance:r /grant:r "*S-1-5-18:(OI)(CI)F" "*S-1-5-32-544:(OI)(CI)F"', '', SW_HIDE, ewWaitUntilTerminated, rc);
+  AppendInstallLog('ACL paso 1 (' + Dir + '): exec=' + IntToStr(Ord(ok1)) + ' rc=' + IntToStr(rc));
+  if (not ok1) or (rc <> 0) then Exit;
+
+  if DirectoryHasEntries(Dir) then
+  begin
+    ok2 := Exec(icaclsExe, '"' + Dir + '\*" /reset /T', '', SW_HIDE, ewWaitUntilTerminated, rc);
+    AppendInstallLog('ACL paso 2 (' + Dir + '\* /reset /T): exec=' + IntToStr(Ord(ok2)) + ' rc=' + IntToStr(rc));
+    if (not ok2) or (rc <> 0) then Exit;
+  end;
+
+  Result := True;
+end;
+
+procedure RepairExistingAcls();
+var
+  svcDir, dataDir, icaclsExe: String;
+  rc: Integer;
+begin
+  icaclsExe := ExpandConstant('{sys}\icacls.exe');
+  svcDir := ExpandConstant('{app}\service');
+  if DirectoryHasEntries(svcDir) then
+  begin
+    Exec(icaclsExe, '"' + svcDir + '\*" /reset /T', '', SW_HIDE, ewWaitUntilTerminated, rc);
+  end;
+  dataDir := ExpandConstant('{commonappdata}\LockSuite');
+  if DirectoryHasEntries(dataDir) then
+  begin
+    Exec(icaclsExe, '"' + dataDir + '\*" /reset /T', '', SW_HIDE, ewWaitUntilTerminated, rc);
+  end;
+end;
+
+procedure StopUiProcesses();
+var
+  taskkillExe: String;
+  rc: Integer;
+begin
+  taskkillExe := ExpandConstant('{sys}\taskkill.exe');
+  if Exec(taskkillExe, '/IM LockSuite.UI.exe', '', SW_HIDE, ewWaitUntilTerminated, rc) and (rc = 0) then
+  begin
+    Sleep(400);
+  end;
+  Exec(taskkillExe, '/F /IM LockSuite.UI.exe', '', SW_HIDE, ewWaitUntilTerminated, rc);
+  Sleep(300);
+end;
+
 procedure CurStepChanged(CurStep: TSetupStep);
 var
-  svc, tmp, action, extra: String;
+  svc, tmp, action, extra, installLogHint: String;
   rc, hours, minutes: Integer;
+  ok, installOk: Boolean;
 begin
   if CurStep = ssPostInstall then
   begin
     svc := ExpandConstant('{app}\service\{#MyServiceExeName}');
+    installLogHint := ExpandConstant('{commonappdata}\LockSuite\logs\install.log');
+    AppendInstallLog('--- Inicio ssPostInstall v{#MyAppVersion} ---');
 
-    { 0) Asegurar permisos NTFS de ProgramData\LockSuite y carpeta de servicio: quitar herencia y dar acceso solo a SYSTEM y Administradores }
-    Exec('icacls.exe', '"' + ExpandConstant('{commonappdata}\LockSuite') + '" /inheritance:r /grant:r "*S-1-5-18:(OI)(CI)F" "*S-1-5-32-544:(OI)(CI)F" /T', '', SW_HIDE, ewWaitUntilTerminated, rc);
-    Exec('icacls.exe', '"' + ExpandConstant('{app}\service') + '" /inheritance:r /grant:r "*S-1-5-18:(OI)(CI)F" "*S-1-5-32-544:(OI)(CI)F" /T', '', SW_HIDE, ewWaitUntilTerminated, rc);
+    { 0) Asegurar permisos NTFS de ProgramData\LockSuite y carpeta de servicio en 2 pasos seguros }
+    if not ApplyRestrictedAcl(ExpandConstant('{commonappdata}\LockSuite')) then
+      AppendInstallLog('ADVERTENCIA: fallo ApplyRestrictedAcl en ProgramData\LockSuite');
+    if not ApplyRestrictedAcl(ExpandConstant('{app}\service')) then
+    begin
+      AppendInstallLog('ERROR: fallo ApplyRestrictedAcl en {app}\service');
+      if not WizardSilent then
+        MsgBox('Advertencia: no se pudieron ajustar los permisos de la carpeta del servicio. Revise ' + installLogHint, mbError, MB_OK);
+    end;
 
     { 1) Fijar la contrasena maestra del tutor. Solo si se ingreso (en modo silencioso,
          p. ej. una auto-actualizacion, no hay pagina y Values[0] queda vacio: no se toca). }
@@ -209,11 +317,21 @@ begin
       tmp := ExpandConstant('{tmp}\lsinit.txt');
       if SaveStringToFile(tmp, Utf8Encode(PwPage.Values[0]), False) then
       begin
-        Exec(svc, '--set-password-file "' + tmp + '"', '', SW_HIDE, ewWaitUntilTerminated, rc);
+        ok := Exec(svc, '--set-password-file "' + tmp + '"', '', SW_HIDE, ewWaitUntilTerminated, rc);
         DeleteFile(tmp);
+        AppendInstallLog('--set-password-file: exec=' + IntToStr(Ord(ok)) + ' rc=' + IntToStr(rc));
+        if (not ok) or (rc <> 0) then
+        begin
+          if not WizardSilent then
+            MsgBox('No se pudo guardar la contrasena maestra inicial (codigo ' + IntToStr(rc) + '). Podra definirla luego desde la aplicacion.', mbError, MB_OK);
+        end;
       end
       else
-        MsgBox('No se pudo escribir el archivo temporal de contrasena. Podra definirla luego desde la aplicacion.', mbError, MB_OK);
+      begin
+        AppendInstallLog('ERROR: no se pudo crear archivo temporal de contrasena');
+        if not WizardSilent then
+          MsgBox('No se pudo escribir el archivo temporal de contrasena. Podra definirla luego desde la aplicacion.', mbError, MB_OK);
+      end;
     end;
 
     { 2) Configurar el modo de prueba ANTES de iniciar el servicio, para que lo lea al arrancar.
@@ -226,50 +344,89 @@ begin
       minutes := hours * 60;
       if TrialOptPage.Values[1] then action := 'autoremove' else action := 'prompt';
       if TrialOptPage.Values[2] then extra := ' tutorlock' else extra := '';
-      Exec(svc, '--set-trial ' + IntToStr(minutes) + ' ' + action + extra, '', SW_HIDE, ewWaitUntilTerminated, rc);
+      ok := Exec(svc, '--set-trial ' + IntToStr(minutes) + ' ' + action + extra, '', SW_HIDE, ewWaitUntilTerminated, rc);
+      AppendInstallLog('--set-trial: exec=' + IntToStr(Ord(ok)) + ' rc=' + IntToStr(rc));
+      if ((not ok) or (rc <> 0)) and (not WizardSilent) then
+        MsgBox('No se pudo configurar el modo de prueba (codigo ' + IntToStr(rc) + ').', mbError, MB_OK);
     end;
 
     { 3) Registrar e iniciar el servicio de filtrado (--install es idempotente en upgrades) }
-    Exec(svc, '--install', '', SW_HIDE, ewWaitUntilTerminated, rc);
-    Exec(svc, '--start', '', SW_HIDE, ewWaitUntilTerminated, rc);
-  end;
-end;
-
-function WaitServiceStopped(MaxIterations: Integer): Boolean;
-var
-  i, rc: Integer;
-begin
-  Result := False;
-  for i := 1 to MaxIterations do
-  begin
-    if Exec('powershell.exe',
-      '-NoProfile -WindowStyle Hidden -Command "$s = Get-Service -Name ''LockSuiteService'' -ErrorAction SilentlyContinue; if ($null -eq $s -or $s.Status -eq ''Stopped'') { exit 0 } else { exit 1 }"',
-      '', SW_HIDE, ewWaitUntilTerminated, rc) and (rc = 0) then
+    ok := Exec(svc, '--install', '', SW_HIDE, ewWaitUntilTerminated, rc);
+    AppendInstallLog('--install: exec=' + IntToStr(Ord(ok)) + ' rc=' + IntToStr(rc));
+    installOk := ok and (rc = 0);
+    if not installOk then
     begin
-      Result := True;
+      if not WizardSilent then
+        MsgBox('No se pudo registrar el servicio LockSuiteService (exec=' + IntToStr(Ord(ok)) + ', codigo=' + IntToStr(rc) + ').' + #13#10#13#10 +
+               'Revise ' + installLogHint + ' y ejecute el instalador como Administrador.', mbCriticalError, MB_OK);
       Exit;
     end;
-    Sleep(500);
+
+    ok := Exec(svc, '--start', '', SW_HIDE, ewWaitUntilTerminated, rc);
+    AppendInstallLog('--start: exec=' + IntToStr(Ord(ok)) + ' rc=' + IntToStr(rc));
+    { 1056 = ERROR_SERVICE_ALREADY_RUNNING }
+    if (not ok) or ((rc <> 0) and (rc <> 1056)) then
+    begin
+      if not WizardSilent then
+        MsgBox('El servicio se registro, pero no pudo iniciarse (exec=' + IntToStr(Ord(ok)) + ', codigo=' + IntToStr(rc) + ').' + #13#10#13#10 +
+               'Revise ' + installLogHint + ' o el Visor de Eventos de Windows.', mbCriticalError, MB_OK);
+    end;
   end;
 end;
 
-{ En una actualizacion, detener el servicio y cerrar la GUI ANTES de copiar archivos,
-  para poder sobrescribir los binarios que estan en uso. En una instalacion limpia,
-  estos comandos simplemente no encuentran nada que detener (inofensivo). }
+function WaitServiceStoppedOnce(): Boolean;
+var
+  psExe: String;
+  rc: Integer;
+begin
+  psExe := ExpandConstant('{sys}\WindowsPowerShell\v1.0\powershell.exe');
+  Result := Exec(psExe,
+    '-NoProfile -WindowStyle Hidden -Command "for ($i = 0; $i -lt 30; $i++) { $s = Get-Service -Name ''LockSuiteService'' -ErrorAction SilentlyContinue; if ($null -eq $s -or $s.Status -eq ''Stopped'') { exit 0 }; Start-Sleep -Milliseconds 500 }; exit 1"',
+    '', SW_HIDE, ewWaitUntilTerminated, rc) and (rc = 0);
+end;
+
+{ En una actualizacion, reparar ACLs previas (por si venian rotas de v0.6.0-0.6.4), detener
+  el servicio y cerrar la GUI ANTES de copiar archivos, para poder sobrescribir los binarios.
+  En una instalacion limpia estos comandos son inofensivos. }
 function PrepareToInstall(var NeedsRestart: Boolean): String;
 var
+  scExe, taskkillExe: String;
   rc: Integer;
 begin
   Result := '';
   NeedsRestart := False;
-  Exec('sc.exe', 'stop LockSuiteService', '', SW_HIDE, ewWaitUntilTerminated, rc);
-  if not WaitServiceStopped(30) then
+  scExe := ExpandConstant('{sys}\sc.exe');
+  taskkillExe := ExpandConstant('{sys}\taskkill.exe');
+
+  RepairExistingAcls();
+  Exec(scExe, 'stop LockSuiteService', '', SW_HIDE, ewWaitUntilTerminated, rc);
+  if not WaitServiceStoppedOnce() then
   begin
-    Exec('taskkill.exe', '/F /IM LockSuite.Service.exe', '', SW_HIDE, ewWaitUntilTerminated, rc);
+    Exec(taskkillExe, '/F /IM LockSuite.Service.exe', '', SW_HIDE, ewWaitUntilTerminated, rc);
     Sleep(500);
   end;
-  Exec('taskkill.exe', '/F /IM LockSuite.UI.exe', '', SW_HIDE, ewWaitUntilTerminated, rc);
-  Sleep(500);
+  StopUiProcesses();
+end;
+
+procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
+var
+  scExe, psExe: String;
+  rc: Integer;
+begin
+  if CurUninstallStep = usUninstall then
+  begin
+    StopUiProcesses();
+    RepairExistingAcls();
+  end
+  else if CurUninstallStep = usPostUninstall then
+  begin
+    { Limpieza de respaldo por si LockSuite.Service.exe no pudo ejecutarse durante UninstallRun }
+    scExe := ExpandConstant('{sys}\sc.exe');
+    psExe := ExpandConstant('{sys}\WindowsPowerShell\v1.0\powershell.exe');
+    Exec(scExe, 'stop LockSuiteService', '', SW_HIDE, ewWaitUntilTerminated, rc);
+    Exec(scExe, 'delete LockSuiteService', '', SW_HIDE, ewWaitUntilTerminated, rc);
+    Exec(psExe, '-NoProfile -WindowStyle Hidden -Command "Get-DnsClientNrptRule | Where-Object { $_.Comment -eq ''LockSuiteDNS'' } | Remove-DnsClientNrptRule -Force -ErrorAction SilentlyContinue"', '', SW_HIDE, ewWaitUntilTerminated, rc);
+  end;
 end;
 
 { Verificacion previa de Windows 10/11 }

@@ -4,7 +4,13 @@ using System.Text;
 namespace LockSuite.Core;
 
 /// <summary>Resultado detallado al inspeccionar un ClientHello de TLS.</summary>
-public readonly record struct SniParseResult(bool IsClientHello, string? HostName, bool HasEch);
+public readonly record struct SniParseResult(bool IsClientHello, string? HostName, bool HasEch, bool HasBlockedEch)
+{
+    public SniParseResult(bool isClientHello, string? hostName, bool hasEch)
+        : this(isClientHello, hostName, hasEch, hasEch)
+    {
+    }
+}
 
 /// <summary>
 /// Extrae el campo SNI (server_name) de un ClientHello de TLS y detecta Encrypted Client Hello (ECH/ESNI).
@@ -78,6 +84,7 @@ public static class SniParser
 
             string? hostName = null;
             bool hasEch = false;
+            bool hasBlockedEch = false;
 
             while (p + 4 <= end)
             {
@@ -86,9 +93,18 @@ public static class SniParser
                 p += 4;
                 int extEnd = Math.Min(p + elen, end);
 
-                if (etype == 0xFE0D || etype == 0xFF0E)       // ECH / draft ESNI
+                if (etype == 0xFF0E)                          // draft ESNI (obsoleto, nunca es GREASE)
                 {
                     hasEch = true;
+                    hasBlockedEch = true;
+                }
+                else if (etype == 0xFE0D)                     // ECH (RFC 9849): outer puede ser GREASE; inner/malformado se bloquea
+                {
+                    hasEch = true;
+                    if (elen > end - p || !IsValidOuterEchExtension(hs[p..extEnd]))
+                    {
+                        hasBlockedEch = true;
+                    }
                 }
                 else if (etype == 0x0000 && hostName is null) // server_name
                 {
@@ -99,12 +115,34 @@ public static class SniParser
                 p += elen;
             }
 
-            return new SniParseResult(true, hostName, hasEch);
+            return new SniParseResult(true, hostName, hasEch, hasBlockedEch);
         }
         catch
         {
             return default;
         }
+    }
+
+    private static bool IsValidOuterEchExtension(ReadOnlySpan<byte> extData)
+    {
+        // ECHClientHello (RFC 9849 §5):
+        //   uint8 type (0 = outer, 1 = inner)
+        //   HpkeSymmetricCipherSuite cipher_suite (4 bytes: kdf_id + aead_id)
+        //   uint8 config_id (1 byte)
+        //   opaque enc<0..2^16-1> (2 bytes length + enc)
+        //   opaque payload<1..2^16-1> (2 bytes length + payload)
+        if (extData.Length < 11) return false;
+        if (extData[0] != 0x00) return false; // Solo outer(0) es válido en GREASE ECH; inner(1) no debe viajar en claro
+
+        int encLen = (extData[6] << 8) | extData[7];
+        int pos = 8 + encLen;
+        if (pos + 2 > extData.Length) return false;
+
+        int payloadLen = (extData[pos] << 8) | extData[pos + 1];
+        pos += 2;
+        if (payloadLen < 1) return false;
+
+        return pos + payloadLen == extData.Length;
     }
 
     private static string? ParseServerNameExtension(ReadOnlySpan<byte> extData)

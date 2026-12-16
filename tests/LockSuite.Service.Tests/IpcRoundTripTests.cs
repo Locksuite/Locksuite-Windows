@@ -190,6 +190,20 @@ public class IpcRoundTripTests : IDisposable
     }
 
     [Fact]
+    public async Task GetStatusDetailed_PropagatesErrorWhenDisconnected()
+    {
+        var missingClient = new LockSuiteClient("LockSuiteMissing_" + Guid.NewGuid().ToString("N"));
+        var (status, error) = await missingClient.GetStatusDetailedAsync().WaitAsync(Guard);
+        Assert.Null(status);
+        Assert.False(string.IsNullOrWhiteSpace(error));
+
+        var okClient = new LockSuiteClient(_pipeName);
+        var (okStatus, okError) = await okClient.GetStatusDetailedAsync().WaitAsync(Guard);
+        Assert.NotNull(okStatus);
+        Assert.Null(okError);
+    }
+
+    [Fact]
     public async Task RequireTrustedServer_RejectsStandardUserPipe()
     {
         if (!OperatingSystem.IsWindows()) return;

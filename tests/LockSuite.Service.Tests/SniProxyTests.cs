@@ -36,7 +36,7 @@ public class SniProxyTests : IDisposable
         try { if (File.Exists(_tempLearningFile)) File.Delete(_tempLearningFile); } catch { }
     }
 
-    private static byte[] BuildTlsClientHello(string? sniHost, bool includeEch = false, int paddingBytes = 0)
+    private static byte[] BuildTlsClientHello(string? sniHost, bool includeEch = false, int paddingBytes = 0, byte[]? customEchExtensionData = null, ushort echExtensionType = 0xFE0D)
     {
         using var extStream = new MemoryStream();
 
@@ -55,11 +55,12 @@ public class SniProxyTests : IDisposable
             extStream.Write(hostBytes, 0, hostBytes.Length);
         }
 
-        if (includeEch)
+        if (includeEch || customEchExtensionData != null)
         {
-            extStream.WriteByte(0xFE); extStream.WriteByte(0x0D); // extension type: encrypted_client_hello
-            extStream.WriteByte(0x00); extStream.WriteByte(0x04);
-            extStream.Write(new byte[] { 0x00, 0x01, 0x02, 0x03 }, 0, 4);
+            byte[] echBytes = customEchExtensionData ?? new byte[] { 0x00, 0x01, 0x02, 0x03 };
+            extStream.WriteByte((byte)(echExtensionType >> 8)); extStream.WriteByte((byte)echExtensionType);
+            extStream.WriteByte((byte)(echBytes.Length >> 8)); extStream.WriteByte((byte)echBytes.Length);
+            extStream.Write(echBytes, 0, echBytes.Length);
         }
 
         if (paddingBytes > 0)
@@ -451,6 +452,154 @@ public class SniProxyTests : IDisposable
         proxy.Start();
 
         byte[] clientHello = BuildTlsClientHello("mail.google.com");
+
+        using var tcp = new TcpClient();
+        await tcp.ConnectAsync(IPAddress.Loopback, proxy.BoundHttpsPort);
+        using var netStream = tcp.GetStream();
+        await netStream.WriteAsync(clientHello);
+
+        using var cts = new CancellationTokenSource(10000);
+        byte[] reply = await ReadUntilClosedOrAbortedAsync(netStream, cts.Token);
+
+        Assert.Empty(reply);
+        Assert.False(upstreamListener.Pending());
+        Assert.Equal(0, proxy.AllowedConnections);
+        Assert.Equal(1, proxy.BlockedConnections);
+    }
+
+    private static byte[] BuildValidGreaseEchData()
+    {
+        using var ms = new MemoryStream();
+        ms.WriteByte(0x00); // outer
+        ms.Write(new byte[] { 0x00, 0x01, 0x00, 0x01 }); // cipher_suite
+        ms.WriteByte(0xFA); // config_id
+        ms.Write(new byte[] { 0x00, 0x20 }); // enc len = 32
+        ms.Write(new byte[32]);
+        ms.Write(new byte[] { 0x00, 0x90 }); // payload len = 144
+        ms.Write(new byte[144]);
+        return ms.ToArray();
+    }
+
+    [Fact]
+    public async Task Https_WithChromeGreaseEchOnAllowedDomain_PassesThrough()
+    {
+        using var upstreamListener = new TcpListener(IPAddress.Loopback, 0);
+        upstreamListener.Start();
+        int upstreamPort = ((IPEndPoint)upstreamListener.LocalEndpoint).Port;
+
+        byte[] clientHello = BuildTlsClientHello(
+            "mail.google.com",
+            paddingBytes: 1260,
+            customEchExtensionData: BuildValidGreaseEchData());
+
+        byte[] receivedAtUpstream = Array.Empty<byte>();
+        byte[] expectedReply = Encoding.ASCII.GetBytes("CHROME_GREASE_OK");
+
+        var upstreamTask = Task.Run(async () =>
+        {
+            using var client = await upstreamListener.AcceptTcpClientAsync();
+            using var stream = client.GetStream();
+            using var ms = new MemoryStream();
+            byte[] buf = new byte[4096];
+            while (ms.Length < clientHello.Length)
+            {
+                int n = await stream.ReadAsync(buf);
+                if (n <= 0) break;
+                ms.Write(buf, 0, n);
+            }
+            receivedAtUpstream = ms.ToArray();
+            await stream.WriteAsync(expectedReply);
+            await stream.FlushAsync();
+            client.Client.Shutdown(SocketShutdown.Send);
+        });
+
+        using var proxy = new SniProxy(
+            NullLogger<SniProxy>.Instance,
+            _configManager,
+            _learningManager,
+            httpsPort: 0,
+            httpPort: 0,
+            customResolver: (_, _) => Task.FromResult<IReadOnlyList<IPAddress>>(new[] { IPAddress.Loopback }),
+            upstreamHttpsPortOverride: upstreamPort,
+            allowPrivateUpstreamForTests: true);
+
+        proxy.Start();
+
+        using var tcp = new TcpClient(AddressFamily.InterNetwork);
+        await tcp.ConnectAsync(IPAddress.Loopback, proxy.BoundHttpsPort);
+        using var netStream = tcp.GetStream();
+        await netStream.WriteAsync(clientHello);
+        await netStream.FlushAsync();
+
+        using var cts = new CancellationTokenSource(10000);
+        byte[] reply = await ReadAllUntilEofAsync(netStream, cts.Token);
+        await upstreamTask;
+
+        Assert.Equal(clientHello, receivedAtUpstream);
+        Assert.Equal(expectedReply, reply);
+        Assert.Equal(1, proxy.AllowedConnections);
+        Assert.Equal(0, proxy.BlockedConnections);
+    }
+
+    [Theory]
+    [InlineData("www.google.com")]
+    [InlineData("cloudflare-ech.com")]
+    public async Task Https_WithGreaseEchOnDisallowedOuterSni_IsRejected(string outerSni)
+    {
+        using var upstreamListener = new TcpListener(IPAddress.Loopback, 0);
+        upstreamListener.Start();
+        int upstreamPort = ((IPEndPoint)upstreamListener.LocalEndpoint).Port;
+
+        using var proxy = new SniProxy(
+            NullLogger<SniProxy>.Instance,
+            _configManager,
+            _learningManager,
+            httpsPort: 0,
+            httpPort: 0,
+            customResolver: (_, _) => Task.FromResult<IReadOnlyList<IPAddress>>(new[] { IPAddress.Loopback }),
+            upstreamHttpsPortOverride: upstreamPort,
+            allowPrivateUpstreamForTests: true);
+
+        proxy.Start();
+
+        byte[] clientHello = BuildTlsClientHello(outerSni, customEchExtensionData: BuildValidGreaseEchData());
+
+        using var tcp = new TcpClient();
+        await tcp.ConnectAsync(IPAddress.Loopback, proxy.BoundHttpsPort);
+        using var netStream = tcp.GetStream();
+        await netStream.WriteAsync(clientHello);
+
+        using var cts = new CancellationTokenSource(10000);
+        byte[] reply = await ReadUntilClosedOrAbortedAsync(netStream, cts.Token);
+
+        Assert.Empty(reply);
+        Assert.False(upstreamListener.Pending());
+        Assert.Equal(0, proxy.AllowedConnections);
+        Assert.Equal(1, proxy.BlockedConnections);
+    }
+
+    [Theory]
+    [InlineData(0xFE0D, new byte[] { 0x01 })]       // inner ECH
+    [InlineData(0xFF0E, new byte[] { 0x01, 0x02 })] // legacy ESNI
+    public async Task Https_WithInnerEchOrEsni_IsRejected(ushort extType, byte[] data)
+    {
+        using var upstreamListener = new TcpListener(IPAddress.Loopback, 0);
+        upstreamListener.Start();
+        int upstreamPort = ((IPEndPoint)upstreamListener.LocalEndpoint).Port;
+
+        using var proxy = new SniProxy(
+            NullLogger<SniProxy>.Instance,
+            _configManager,
+            _learningManager,
+            httpsPort: 0,
+            httpPort: 0,
+            customResolver: (_, _) => Task.FromResult<IReadOnlyList<IPAddress>>(new[] { IPAddress.Loopback }),
+            upstreamHttpsPortOverride: upstreamPort,
+            allowPrivateUpstreamForTests: true);
+
+        proxy.Start();
+
+        byte[] clientHello = BuildTlsClientHello("mail.google.com", customEchExtensionData: data, echExtensionType: extType);
 
         using var tcp = new TcpClient();
         await tcp.ConnectAsync(IPAddress.Loopback, proxy.BoundHttpsPort);

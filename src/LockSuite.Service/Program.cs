@@ -22,7 +22,7 @@ public static class Program
 {
     public const string ServiceName = "LockSuiteService";
     public const string DisplayName = "LockSuite Filtering Service";
-    public const string Version = "0.6.4";
+    public const string Version = "0.6.5";
 
     public static int Main(string[] args)
     {
@@ -195,7 +195,9 @@ public static class Program
         }
         catch (Exception ex)
         {
-            Console.Error.WriteLine($"No se pudo leer el archivo de contraseña: {ex.Message}");
+            string msg = $"No se pudo leer el archivo de contraseña: {ex.Message}";
+            AppendCliLog(msg);
+            Console.Error.WriteLine(msg);
             return 1;
         }
         finally
@@ -205,6 +207,7 @@ public static class Program
 
         if (string.IsNullOrWhiteSpace(password))
         {
+            AppendCliLog("El archivo de contraseña está vacío.");
             Console.Error.WriteLine("El archivo de contraseña está vacío.");
             return 1;
         }
@@ -214,12 +217,15 @@ public static class Program
 
         if (security.IsPasswordSet())
         {
+            AppendCliLog("SetPasswordFromFile: la contraseña maestra ya estaba configurada; no se sobrescribe.");
             Console.WriteLine("La contraseña maestra ya estaba configurada; no se sobrescribe.");
             return 0;
         }
 
         bool ok = security.SetInitialPassword(password);
-        Console.WriteLine(ok ? "Contraseña maestra configurada." : "No se pudo configurar la contraseña maestra.");
+        string resMsg = ok ? "Contraseña maestra configurada." : "No se pudo configurar la contraseña maestra.";
+        AppendCliLog($"SetPasswordFromFile: {resMsg} (ok={ok})");
+        Console.WriteLine(resMsg);
         return ok ? 0 : 1;
     }
 
@@ -253,7 +259,9 @@ public static class Program
         using var lf = CreateCliLoggerFactory();
         var tm = new TrialManager(lf.CreateLogger<TrialManager>());
         tm.StartTrial(minutes, action, tutorLock);
-        Console.WriteLine($"Modo de prueba configurado: {minutes} min, al terminar={action}, tutorLock={tutorLock}.");
+        string msg = $"Modo de prueba configurado: {minutes} min, al terminar={action}, tutorLock={tutorLock}.";
+        AppendCliLog($"SetTrial: {msg}");
+        Console.WriteLine(msg);
         return 0;
     }
 
@@ -295,11 +303,13 @@ public static class Program
             var dns = new DnsConfigurator(lf.CreateLogger<DnsConfigurator>());
             dns.RemoveNrptRedirect();
 
+            AppendCliLog("Reset de WFP y NRPT completado.");
             Console.WriteLine("Reset de WFP y NRPT completado.");
             return 0;
         }
         catch (Exception ex)
         {
+            AppendCliLog($"Error en --reset-wfp: {ex.Message}");
             Console.Error.WriteLine($"Error en --reset-wfp: {ex.Message}");
             return 1;
         }
@@ -310,38 +320,87 @@ public static class Program
         string? exePath = Environment.ProcessPath;
         if (string.IsNullOrEmpty(exePath))
         {
+            AppendCliLog("InstallService: no se pudo determinar Environment.ProcessPath.");
             Console.Error.WriteLine("No se pudo determinar la ruta del ejecutable.");
             return 1;
         }
 
-        Console.WriteLine($"Instalando servicio '{ServiceName}'...");
-        string scArgs = $"create {ServiceName} binPath= \"\\\"{exePath}\\\"\" start= auto depend= BFE DisplayName= \"{DisplayName}\"";
-        int rc = RunSc(scArgs);
-        if (rc != 0)
+        return InstallServiceCore(exePath, RunScDetailed, AppendCliLog);
+    }
+
+    internal static int InstallServiceCore(
+        string exePath,
+        Func<string, (int ExitCode, string StdOut, string StdErr)> runSc,
+        Action<string>? log = null)
+    {
+        void LogLine(string msg)
         {
-            // Idempotencia (actualización/upgrade): el servicio probablemente ya existe.
-            // En vez de fallar, actualizamos la ruta del binario, dependencia BFE y modo de arranque.
-            Console.WriteLine("El servicio ya existe o no se pudo crear; intentando actualizar su configuración (upgrade)...");
-            RunSc($"config {ServiceName} binPath= \"\\\"{exePath}\\\"\" start= auto depend= BFE");
+            log?.Invoke(msg);
+            Console.WriteLine(msg);
         }
 
-        // Descripción visible en services.msc (idempotente).
-        RunSc($"description {ServiceName} \"Filtro de internet por lista blanca (LockSuite). Bloquea todo el trafico saliente salvo los dominios permitidos por el tutor.\"");
+        void LogErr(string msg)
+        {
+            log?.Invoke("ERROR: " + msg);
+            Console.Error.WriteLine(msg);
+        }
+
+        LogLine($"Instalando servicio '{ServiceName}' (binario: {exePath})...");
+        string scArgs = $"create {ServiceName} binPath= \"\\\"{exePath}\\\"\" start= auto depend= BFE DisplayName= \"{DisplayName}\"";
+        var createRes = runSc(scArgs);
+        if (createRes.ExitCode != 0)
+        {
+            // 1073 = ERROR_SERVICE_EXISTS. También puede ocurrir si ya existía con otro estado; verificamos query.
+            bool exists = createRes.ExitCode == 1073 || runSc($"query {ServiceName}").ExitCode == 0;
+            if (!exists)
+            {
+                LogErr($"sc.exe create falló con código {createRes.ExitCode} y el servicio no existe. Detalle: {createRes.StdOut} {createRes.StdErr}".Trim());
+                return createRes.ExitCode != 0 ? createRes.ExitCode : 1;
+            }
+
+            LogLine($"El servicio ya existe (create={createRes.ExitCode}); actualizando configuración (upgrade)...");
+            var cfgRes = runSc($"config {ServiceName} binPath= \"\\\"{exePath}\\\"\" start= auto depend= BFE DisplayName= \"{DisplayName}\"");
+            if (cfgRes.ExitCode != 0)
+            {
+                LogErr($"sc.exe config falló con código {cfgRes.ExitCode}. Detalle: {cfgRes.StdOut} {cfgRes.StdErr}".Trim());
+                return cfgRes.ExitCode;
+            }
+        }
+
+        // Descripción visible en services.msc (no crítica).
+        var descRes = runSc($"description {ServiceName} \"Filtro de internet por lista blanca (LockSuite). Bloquea todo el trafico saliente salvo los dominios permitidos por el tutor.\"");
+        if (descRes.ExitCode != 0)
+            log?.Invoke($"ADVERTENCIA: sc.exe description devolvió {descRes.ExitCode}");
 
         // Auto-recuperación: reiniciar el servicio ante caídas (resiliencia / anti-evasión).
-        // reset= 86400s (contador de fallos se reinicia cada 24h); 3 reintentos con 5s.
-        RunSc($"failure {ServiceName} reset= 86400 actions= restart/5000/restart/5000/restart/5000");
-        RunSc($"failureflag {ServiceName} 1");
+        var failRes = runSc($"failure {ServiceName} reset= 86400 actions= restart/5000/restart/5000/restart/5000");
+        if (failRes.ExitCode != 0)
+            log?.Invoke($"ADVERTENCIA: sc.exe failure devolvió {failRes.ExitCode}");
 
+        var flagRes = runSc($"failureflag {ServiceName} 1");
+        if (flagRes.ExitCode != 0)
+            log?.Invoke($"ADVERTENCIA: sc.exe failureflag devolvió {flagRes.ExitCode}");
+
+        // Verificación final obligatoria en SCM.
+        var verifyRes = runSc($"query {ServiceName}");
+        if (verifyRes.ExitCode != 0)
+        {
+            LogErr($"Verificación post-instalación fallida: sc.exe query devolvió {verifyRes.ExitCode}.");
+            return verifyRes.ExitCode != 0 ? verifyRes.ExitCode : 1;
+        }
+
+        LogLine($"Servicio '{ServiceName}' instalado y verificado en SCM.");
         return 0;
     }
 
     private static int UninstallService()
     {
+        AppendCliLog($"Desinstalando servicio '{ServiceName}'...");
         Console.WriteLine($"Desinstalando servicio '{ServiceName}'...");
         RunSc($"stop {ServiceName}");
         WaitForServiceStopped(TimeSpan.FromSeconds(15));
         int rc = RunSc($"delete {ServiceName}");
+        AppendCliLog($"sc delete {ServiceName} -> {rc}");
         // Limpieza de artefactos de red por si la parada no alcanzó a revertirlos.
         ResetWfp();
         return rc;
@@ -349,15 +408,60 @@ public static class Program
 
     private static int StartServiceCommand()
     {
+        return StartServiceCore(RunScDetailed, System.Threading.Thread.Sleep, AppendCliLog);
+    }
+
+    internal static int StartServiceCore(
+        Func<string, (int ExitCode, string StdOut, string StdErr)> runSc,
+        Action<int> sleepMs,
+        Action<string>? log = null)
+    {
+        log?.Invoke($"Iniciando servicio '{ServiceName}'...");
         Console.WriteLine($"Iniciando servicio '{ServiceName}'...");
-        return RunSc($"start {ServiceName}");
+        var startRes = runSc($"start {ServiceName}");
+        // 1056 = ERROR_SERVICE_ALREADY_RUNNING
+        if (startRes.ExitCode != 0 && startRes.ExitCode != 1056)
+        {
+            string msg = $"sc.exe start falló con código {startRes.ExitCode}. {startRes.StdOut} {startRes.StdErr}".Trim();
+            log?.Invoke("ERROR: " + msg);
+            Console.Error.WriteLine(msg);
+            return startRes.ExitCode;
+        }
+
+        // Esperar brevemente a que salga de START_PENDING para detectar caídas inmediatas al arrancar.
+        for (int i = 0; i < 20; i++)
+        {
+            var q = runSc($"query {ServiceName}");
+            if (q.ExitCode != 0)
+            {
+                log?.Invoke($"ERROR: sc.exe query tras start devolvió {q.ExitCode}");
+                return q.ExitCode;
+            }
+            if (q.StdOut.Contains("RUNNING", StringComparison.OrdinalIgnoreCase))
+            {
+                log?.Invoke($"Servicio '{ServiceName}' confirmado en estado RUNNING.");
+                return 0;
+            }
+            if (q.StdOut.Contains("STOPPED", StringComparison.OrdinalIgnoreCase))
+            {
+                log?.Invoke($"ERROR: el servicio '{ServiceName}' se detuvo inmediatamente tras intentar iniciarse.\n{q.StdOut}");
+                Console.Error.WriteLine($"El servicio '{ServiceName}' se detuvo inmediatamente tras iniciar.");
+                return 1;
+            }
+            sleepMs(500);
+        }
+
+        log?.Invoke($"ADVERTENCIA: '{ServiceName}' sigue en START_PENDING tras 10 s.");
+        return 0;
     }
 
     private static int StopServiceCommand()
     {
+        AppendCliLog($"Deteniendo servicio '{ServiceName}'...");
         Console.WriteLine($"Deteniendo servicio '{ServiceName}'...");
         int rc = RunSc($"stop {ServiceName}");
         WaitForServiceStopped(TimeSpan.FromSeconds(15));
+        AppendCliLog($"StopServiceCommand finalizó (rc={rc}).");
         return rc;
     }
 
@@ -377,7 +481,7 @@ public static class Program
         {
             var psi = new ProcessStartInfo
             {
-                FileName = "sc.exe",
+                FileName = ResolveScPath(),
                 Arguments = $"query {ServiceName}",
                 UseShellExecute = false,
                 RedirectStandardOutput = true,
@@ -400,13 +504,15 @@ public static class Program
         }
     }
 
-    private static int RunSc(string arguments)
+    private static int RunSc(string arguments) => RunScDetailed(arguments).ExitCode;
+
+    private static (int ExitCode, string StdOut, string StdErr) RunScDetailed(string arguments)
     {
         try
         {
             var psi = new ProcessStartInfo
             {
-                FileName = "sc.exe",
+                FileName = ResolveScPath(),
                 Arguments = arguments,
                 UseShellExecute = false,
                 RedirectStandardOutput = true,
@@ -414,24 +520,67 @@ public static class Program
                 CreateNoWindow = true
             };
             using var proc = Process.Start(psi);
-            if (proc == null) return 1;
+            if (proc == null) return (1, string.Empty, "Process.Start devolvió null para sc.exe");
             var outTask = proc.StandardOutput.ReadToEndAsync();
             var errTask = proc.StandardError.ReadToEndAsync();
             if (!proc.WaitForExit(15000))
             {
                 try { proc.Kill(true); } catch { }
-                Console.Error.WriteLine($"Timeout al invocar sc.exe {arguments}");
-                return 1;
+                string tmsg = $"Timeout al invocar sc.exe {arguments}";
+                AppendCliLog("ERROR: " + tmsg);
+                Console.Error.WriteLine(tmsg);
+                return (1, string.Empty, tmsg);
             }
-            Console.WriteLine(outTask.GetAwaiter().GetResult());
+            string stdout = outTask.GetAwaiter().GetResult();
             string err = errTask.GetAwaiter().GetResult();
+            if (!string.IsNullOrEmpty(stdout)) Console.WriteLine(stdout);
             if (!string.IsNullOrEmpty(err)) Console.Error.WriteLine(err);
-            return proc.ExitCode;
+            return (proc.ExitCode, stdout, err);
         }
         catch (Exception ex)
         {
-            Console.Error.WriteLine($"Error al invocar sc.exe: {ex.Message}");
-            return 1;
+            string emsg = $"Error al invocar sc.exe ({arguments}): {ex.Message}";
+            AppendCliLog("ERROR: " + emsg);
+            Console.Error.WriteLine(emsg);
+            return (1, string.Empty, ex.Message);
+        }
+    }
+
+    private static string ResolveScPath()
+    {
+        try
+        {
+            string sysDir = Environment.SystemDirectory;
+            if (!string.IsNullOrEmpty(sysDir))
+            {
+                string full = Path.Combine(sysDir, "sc.exe");
+                if (File.Exists(full)) return full;
+            }
+        }
+        catch { }
+        return "sc.exe";
+    }
+
+    private static void AppendCliLog(string message)
+    {
+        try
+        {
+            string programData = Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData);
+            if (string.IsNullOrWhiteSpace(programData)) return;
+            string logsDir = Path.Combine(programData, "LockSuite", "logs");
+            Directory.CreateDirectory(logsDir);
+            string logPath = Path.Combine(logsDir, "cli.log");
+            if (File.Exists(logPath) && new FileInfo(logPath).Length > 512 * 1024)
+            {
+                string backupPath = logPath + ".bak";
+                File.Move(logPath, backupPath, overwrite: true);
+            }
+            string line = $"{DateTimeOffset.Now:yyyy-MM-dd HH:mm:ss zzz} [v{Version}] {message}{Environment.NewLine}";
+            File.AppendAllText(logPath, line);
+        }
+        catch
+        {
+            // Best-effort: nunca falla un comando CLI si no puede escribir logs (p. ej. sin elevación).
         }
     }
 

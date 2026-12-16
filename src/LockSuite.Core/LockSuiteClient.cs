@@ -80,13 +80,16 @@ public sealed class LockSuiteClient
     }
 
     public async Task<ServiceStatusDto?> GetStatusAsync()
+        => (await GetStatusDetailedAsync()).Status;
+
+    public async Task<(ServiceStatusDto? Status, string? Error)> GetStatusDetailedAsync()
     {
         var resp = await SendCommandAsync("GetStatus");
         if (resp.Success && !string.IsNullOrEmpty(resp.Payload))
         {
-            return JsonSerializer.Deserialize<ServiceStatusDto>(resp.Payload, JsonOpts);
+            return (JsonSerializer.Deserialize<ServiceStatusDto>(resp.Payload, JsonOpts), null);
         }
-        return null;
+        return (null, resp.ErrorMessage);
     }
 
     public async Task<WhitelistConfig?> GetConfigAsync()

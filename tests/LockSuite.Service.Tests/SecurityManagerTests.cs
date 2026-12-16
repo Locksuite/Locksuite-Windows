@@ -200,4 +200,16 @@ public class SecurityManagerTests : IDisposable
 
         Assert.Equal(AuthResult.LockedOut, manager.Authenticate("Correcto123", out _));
     }
+
+    [Fact]
+    public void EmptyAuthFile_IsTreatedAsNotConfigured_AndAllowsSettingInitialPassword()
+    {
+        File.WriteAllBytes(_tempAuthFile, Array.Empty<byte>());
+        var manager = new SecurityManager(NullLogger<SecurityManager>.Instance, _tempAuthFile);
+
+        Assert.False(manager.IsPasswordSet());
+        Assert.True(manager.SetInitialPassword("ClaveNueva123"));
+        Assert.True(manager.IsPasswordSet());
+        Assert.Equal(AuthResult.Success, manager.Authenticate("ClaveNueva123", out _));
+    }
 }

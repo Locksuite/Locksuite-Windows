@@ -182,4 +182,50 @@ public class SniParserTests
     [Fact]
     public void NotHandshake_ReturnsNull()
         => Assert.Null(SniParser.TryParse(new byte[] { 0x17, 0, 0, 0, 0, 0 }));
+
+    [Fact]
+    public void ValidOuterGreaseEch_SetsHasEchTrue_AndHasBlockedEchFalse()
+    {
+        var greasePayload = new List<byte>
+        {
+            0x00,                   // type: outer(0)
+            0x00, 0x01, 0x00, 0x01, // cipher_suite: HKDF-SHA256 / AES-128-GCM
+            0xB6,                   // config_id
+            0x00, 0x20              // enc_len = 32
+        };
+        greasePayload.AddRange(new byte[32]); // enc
+        greasePayload.Add(0x00); greasePayload.Add(0x90); // payload_len = 144
+        greasePayload.AddRange(new byte[144]);
+
+        var pkt = WrapInTlsRecord(BuildHandshake(
+            BuildSniExtension("mail.google.com"),
+            BuildExtension(0xFE0D, greasePayload.ToArray())
+        ));
+
+        var detailed = SniParser.TryParseDetailed(pkt);
+        Assert.True(detailed.IsClientHello);
+        Assert.Equal("mail.google.com", detailed.HostName);
+        Assert.True(detailed.HasEch);
+        Assert.False(detailed.HasBlockedEch);
+    }
+
+    [Fact]
+    public void InnerEchOrMalformedEch_SetsHasBlockedEchTrue()
+    {
+        var innerPkt = WrapInTlsRecord(BuildHandshake(
+            BuildSniExtension("mail.google.com"),
+            BuildExtension(0xFE0D, new byte[] { 0x01 })
+        ));
+        var innerRes = SniParser.TryParseDetailed(innerPkt);
+        Assert.True(innerRes.HasEch);
+        Assert.True(innerRes.HasBlockedEch);
+
+        var malformedPkt = WrapInTlsRecord(BuildHandshake(
+            BuildSniExtension("mail.google.com"),
+            BuildExtension(0xFE0D, new byte[] { 0x00, 0x01, 0x02, 0x03 })
+        ));
+        var malformedRes = SniParser.TryParseDetailed(malformedPkt);
+        Assert.True(malformedRes.HasEch);
+        Assert.True(malformedRes.HasBlockedEch);
+    }
 }

@@ -62,7 +62,7 @@ public sealed class SecurityManager
     {
         lock (_lock)
         {
-            return File.Exists(_authFilePath);
+            return File.Exists(_authFilePath) && new FileInfo(_authFilePath).Length > 0;
         }
     }
 
@@ -72,7 +72,7 @@ public sealed class SecurityManager
 
         lock (_lock)
         {
-            if (File.Exists(_authFilePath))
+            if (File.Exists(_authFilePath) && new FileInfo(_authFilePath).Length > 0)
             {
                 _logger.LogWarning("Intento de establecer contraseña inicial cuando ya existe una configurada");
                 return false;

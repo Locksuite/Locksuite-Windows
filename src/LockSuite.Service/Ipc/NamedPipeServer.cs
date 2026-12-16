@@ -88,7 +88,7 @@ public sealed class NamedPipeServer : IDisposable
         {
             try
             {
-                var pipeServer = CreatePipeServer(_pipeName);
+                var pipeServer = CreatePipeServer(_pipeName, _logger);
                 await pipeServer.WaitForConnectionAsync(token);
 
                 if (Interlocked.Increment(ref _activeClients) > MaxConcurrentClients)
@@ -128,7 +128,7 @@ public sealed class NamedPipeServer : IDisposable
         }
     }
 
-    private static NamedPipeServerStream CreatePipeServer(string pipeName)
+    private static NamedPipeServerStream CreatePipeServer(string pipeName, ILogger? logger = null)
     {
         if (OperatingSystem.IsWindows())
         {
@@ -138,10 +138,15 @@ public sealed class NamedPipeServer : IDisposable
                 var sidWorld = new SecurityIdentifier(WellKnownSidType.WorldSid, null);
                 ps.AddAccessRule(new PipeAccessRule(sidWorld, PipeAccessRights.ReadWrite | PipeAccessRights.ReadPermissions, AccessControlType.Allow));
 
+                var sidSystem = new SecurityIdentifier(WellKnownSidType.LocalSystemSid, null);
+                ps.AddAccessRule(new PipeAccessRule(sidSystem, PipeAccessRights.FullControl, AccessControlType.Allow));
+
+                var sidAdmins = new SecurityIdentifier(WellKnownSidType.BuiltinAdministratorsSid, null);
+                ps.AddAccessRule(new PipeAccessRule(sidAdmins, PipeAccessRights.FullControl, AccessControlType.Allow));
+
                 var current = WindowsIdentity.GetCurrent();
-                if (current.User != null)
+                if (current.User != null && !current.User.Equals(sidSystem) && !current.User.Equals(sidAdmins))
                 {
-                    ps.SetOwner(current.User);
                     ps.AddAccessRule(new PipeAccessRule(current.User, PipeAccessRights.FullControl, AccessControlType.Allow));
                 }
 
@@ -155,9 +160,9 @@ public sealed class NamedPipeServer : IDisposable
                     0,
                     ps);
             }
-            catch
+            catch (Exception ex)
             {
-                // Fallback a creación sin ACL personalizada si no se tienen permisos
+                logger?.LogWarning(ex, "No se pudo crear Named Pipe con ACL personalizada en '{PipeName}'; usando ACL por defecto.", pipeName);
             }
         }
 

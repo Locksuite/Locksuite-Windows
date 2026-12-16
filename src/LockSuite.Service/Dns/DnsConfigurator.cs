@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
+using System.IO;
 using System.Net;
 using System.Net.NetworkInformation;
 using System.Net.Sockets;
@@ -17,13 +18,23 @@ namespace LockSuite.Service.Dns;
 /// </summary>
 public sealed class DnsConfigurator
 {
+    private const int PowerShellTimeoutMs = 25_000;
     private readonly ILogger<DnsConfigurator> _logger;
-    private bool _nrptApplied;
+    private readonly object _nrptLock = new();
+    private volatile bool _nrptApplied;
+    private volatile bool _shuttingDown;
+
     public bool IsNrptApplied => _nrptApplied;
 
     public DnsConfigurator(ILogger<DnsConfigurator> logger)
     {
         _logger = logger;
+    }
+
+    /// <summary>Evita que una aplicación de NRPT pendiente reaparezca durante el apagado.</summary>
+    public void BeginShutdown()
+    {
+        _shuttingDown = true;
     }
 
     /// <summary>
@@ -35,28 +46,39 @@ public sealed class DnsConfigurator
     {
         if (!RuntimeInformation.IsOSPlatform(OSPlatform.Windows)) return false;
 
-        try
+        lock (_nrptLock)
         {
-            string psCommand =
-                "Get-DnsClientNrptRule | Where-Object { $_.Comment -eq 'LockSuiteDNS' } | Remove-DnsClientNrptRule -Force -ErrorAction SilentlyContinue; " +
-                "Add-DnsClientNrptRule -Namespace '.' -NameServers '127.0.0.1' -Comment 'LockSuiteDNS'";
+            if (_shuttingDown) return false;
 
-            int exit = RunPowerShell(psCommand, out string err);
-            if (exit == 0)
+            try
             {
-                _nrptApplied = true;
-                _logger.LogInformation("Regla NRPT aplicada: todo el tráfico DNS del sistema redirigido a 127.0.0.1");
-                return true;
+                string psCommand =
+                    "Get-DnsClientNrptRule | Where-Object { $_.Comment -eq 'LockSuiteDNS' } | Remove-DnsClientNrptRule -Force -ErrorAction SilentlyContinue; " +
+                    "Add-DnsClientNrptRule -Namespace '.' -NameServers '127.0.0.1' -Comment 'LockSuiteDNS' -ErrorAction Stop";
+
+                int exit = RunPowerShell(psCommand, out string err);
+                if (_shuttingDown)
+                {
+                    RemoveNrptCoreNoLock();
+                    return false;
+                }
+
+                if (exit == 0)
+                {
+                    _nrptApplied = true;
+                    _logger.LogInformation("Regla NRPT aplicada: todo el tráfico DNS del sistema redirigido a 127.0.0.1");
+                    return true;
+                }
+
+                _logger.LogWarning("Fallo al aplicar regla NRPT (ExitCode: {Code}): {Error}", exit, err);
+            }
+            catch (Exception ex)
+            {
+                _logger.LogError(ex, "Error al configurar redirección NRPT de DNS");
             }
 
-            _logger.LogWarning("Fallo al aplicar regla NRPT (ExitCode: {Code}): {Error}", exit, err);
+            return false;
         }
-        catch (Exception ex)
-        {
-            _logger.LogError(ex, "Error al configurar redirección NRPT de DNS");
-        }
-
-        return false;
     }
 
     /// <summary>
@@ -69,9 +91,10 @@ public sealed class DnsConfigurator
         if (!RuntimeInformation.IsOSPlatform(OSPlatform.Windows)) return;
         try
         {
+            string ipconfigPath = ResolveSystemExecutable("ipconfig.exe");
             var psi = new ProcessStartInfo
             {
-                FileName = "ipconfig.exe",
+                FileName = ipconfigPath,
                 Arguments = "/flushdns",
                 CreateNoWindow = true,
                 UseShellExecute = false,
@@ -167,6 +190,14 @@ public sealed class DnsConfigurator
     {
         if (!RuntimeInformation.IsOSPlatform(OSPlatform.Windows)) return;
 
+        lock (_nrptLock)
+        {
+            RemoveNrptCoreNoLock();
+        }
+    }
+
+    private void RemoveNrptCoreNoLock()
+    {
         try
         {
             string psCommand = "Get-DnsClientNrptRule | Where-Object { $_.Comment -eq 'LockSuiteDNS' } | Remove-DnsClientNrptRule -Force -ErrorAction SilentlyContinue";
@@ -180,12 +211,27 @@ public sealed class DnsConfigurator
         }
     }
 
+    private static string ResolveSystemExecutable(string relativePath)
+    {
+        try
+        {
+            string sysDir = Environment.SystemDirectory;
+            if (!string.IsNullOrEmpty(sysDir))
+            {
+                string full = Path.Combine(sysDir, relativePath);
+                if (File.Exists(full)) return full;
+            }
+        }
+        catch { }
+        return Path.GetFileName(relativePath);
+    }
+
     private static int RunPowerShell(string command, out string stderr)
     {
         stderr = string.Empty;
         var psi = new ProcessStartInfo
         {
-            FileName = "powershell.exe",
+            FileName = ResolveSystemExecutable(Path.Combine("WindowsPowerShell", "v1.0", "powershell.exe")),
             Arguments = $"-NoProfile -NonInteractive -ExecutionPolicy Bypass -Command \"{command}\"",
             CreateNoWindow = true,
             UseShellExecute = false,
@@ -199,7 +245,7 @@ public sealed class DnsConfigurator
         var outTask = process.StandardOutput.ReadToEndAsync();
         var errTask = process.StandardError.ReadToEndAsync();
 
-        if (!process.WaitForExit(8000))
+        if (!process.WaitForExit(PowerShellTimeoutMs))
         {
             try { process.Kill(true); } catch { /* best-effort */ }
             stderr = "timeout";

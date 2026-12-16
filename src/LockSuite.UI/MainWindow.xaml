@@ -155,7 +155,7 @@
                             <StackPanel Orientation="Horizontal">
                                 <TextBlock Text="&#x26D4;" FontSize="18" Margin="0,0,10,0" VerticalAlignment="Center"/>
                                 <TextBlock TextWrapping="Wrap" Foreground="#991B1B" VerticalAlignment="Center"
-                                           Text="Sin conexión con el servicio LockSuite. El estado mostrado puede no reflejar la protección real. Verifique que el servicio esté en ejecución."/>
+                                           Text="{Binding DisconnectedBannerText}"/>
                             </StackPanel>
                         </Border>
 

@@ -96,20 +96,14 @@ public sealed class Worker : BackgroundService
         //    queda IsListening=false y el servicio sigue en pie (la red sigue bloqueada).
         _dnsResolver.Start();
 
-        // 5. Iniciar servidor IPC (Named Pipe para la GUI) ANTES de tocar NRPT: aplicar la regla
-        //    llama a PowerShell y puede demorar varios segundos; asi la ventana puede conectarse
-        //    de inmediato en vez de esperar a que termine.
+        // 5. Iniciar servidor IPC (Named Pipe para la GUI) de inmediato (sin esperar a PowerShell/NRPT):
+        //    aplicar la regla NRPT corre en ExecuteAsync justo al entrar, evitando superar los 30 s
+        //    del SCM en arranques lentos (Error 1053) y reintentando automáticamente si falla al boot.
         _pipeServer.Start();
 
-        // 6. Aplicar redirección DNS del sistema hacia 127.0.0.1 SOLO si el resolutor local
-        //    realmente esta escuchando.
-        if (_dnsResolver.IsListening)
+        if (!_dnsResolver.IsListening)
         {
-            _dnsConfigurator.ApplyNrptRedirect();
-        }
-        else
-        {
-            _logger.LogError("El resolutor DNS local no esta escuchando: NO se redirige el DNS del sistema (se evita cortar el internet).");
+            _logger.LogWarning("El resolutor DNS local no pudo enlazar al iniciar: se reintentará en segundo plano y no se aplica NRPT hasta que escuche.");
             _dnsConfigurator.RemoveNrptRedirect();
         }
 
@@ -145,11 +139,15 @@ public sealed class Worker : BackgroundService
     {
         _logger.LogInformation("LockSuite Windows Service está en ejecución y filtrando.");
 
+        EnsureDnsAndNrptReady(stoppingToken);
+
         while (!stoppingToken.IsCancellationRequested)
         {
             try
             {
                 await Task.Delay(10_000, stoppingToken);
+
+                EnsureDnsAndNrptReady(stoppingToken);
 
                 // Modo de prueba descartable: si venció y está en AutoRemove, desinstala solo.
                 // (El flujo Prompt NO borra nada acá: espera la decisión del usuario desde la GUI.)
@@ -170,9 +168,38 @@ public sealed class Worker : BackgroundService
         }
     }
 
+    private void EnsureDnsAndNrptReady(CancellationToken stoppingToken)
+    {
+        if (stoppingToken.IsCancellationRequested) return;
+
+        try
+        {
+            if (!_dnsResolver.IsListening && !_testWfpMode)
+            {
+                _dnsResolver.Start();
+            }
+
+            if (_dnsResolver.IsListening &&
+                !_dnsConfigurator.IsNrptApplied &&
+                !(_captivePortal?.IsActive ?? false) &&
+                !stoppingToken.IsCancellationRequested)
+            {
+                if (_dnsConfigurator.ApplyNrptRedirect())
+                {
+                    _dnsConfigurator.FlushDnsCache();
+                }
+            }
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "Error al asegurar resolutor DNS / redirección NRPT.");
+        }
+    }
+
     public override Task StopAsync(CancellationToken cancellationToken)
     {
         _logger.LogInformation("Deteniendo LockSuite Windows Service (parada ordenada)...");
+        _dnsConfigurator.BeginShutdown();
 
         _configManager.ConfigChangedDetailed -= OnConfigChangedDetailed;
         NetworkChange.NetworkAddressChanged -= OnNetworkAddressChanged;
