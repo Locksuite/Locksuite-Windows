@@ -1,4 +1,5 @@
 using System.Collections.ObjectModel;
+using System.Windows.Media;
 using LockSuite.Core;
 
 namespace LockSuite.UI.ViewModels;
@@ -29,6 +30,9 @@ public sealed class PackViewModel : ViewModelBase
                 OnPropertyChanged(nameof(OpenUrl));
                 OnPropertyChanged(nameof(CanOpen));
                 OnPropertyChanged(nameof(ToggleText));
+                OnPropertyChanged(nameof(VisualBackground));
+                OnPropertyChanged(nameof(VisualForeground));
+                OnPropertyChanged(nameof(VisualGeometry));
             }
         }
     }
@@ -78,6 +82,9 @@ public sealed class PackViewModel : ViewModelBase
                 OnPropertyChanged(nameof(DomainSummary));
                 OnPropertyChanged(nameof(EnabledLabel));
                 OnPropertyChanged(nameof(Icon));
+                OnPropertyChanged(nameof(VisualBackground));
+                OnPropertyChanged(nameof(VisualForeground));
+                OnPropertyChanged(nameof(VisualGeometry));
             }
         }
     }
@@ -97,6 +104,11 @@ public sealed class PackViewModel : ViewModelBase
     public string Title => string.IsNullOrEmpty(Preset?.Title) ? Name : Preset!.Title;
 
     public string Icon => string.IsNullOrEmpty(Preset?.Icon) ? (Blocks ? "🚫" : "📦") : Preset!.Icon;
+
+    public ServiceVisual Visual => ServiceVisualRegistry.GetForId(Id, Blocks);
+    public string VisualBackground => Visual.BackgroundHex;
+    public string VisualForeground => Visual.ForegroundHex;
+    public Geometry VisualGeometry => Visual.IconGeometry;
 
     public string Description => Preset?.Description ?? "";
 

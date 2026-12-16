@@ -35,12 +35,33 @@ public sealed class TrayIconHelper : IDisposable
 
         _notifyIcon = new System.Windows.Forms.NotifyIcon
         {
-            Icon = System.Drawing.SystemIcons.Shield,
+            Icon = LoadAppIcon(),
             Text = "LockSuite Windows",
             Visible = true,
             ContextMenuStrip = _contextMenu
         };
         _notifyIcon.DoubleClick += (_, _) => _onOpenRequested();
+    }
+
+    private static System.Drawing.Icon LoadAppIcon()
+    {
+        try
+        {
+            var streamInfo = System.Windows.Application.GetResourceStream(
+                new Uri("pack://application:,,,/LockSuite.UI;component/Assets/locksuite.ico", UriKind.Absolute));
+            if (streamInfo?.Stream != null)
+            {
+                using (streamInfo.Stream)
+                {
+                    return new System.Drawing.Icon(streamInfo.Stream);
+                }
+            }
+        }
+        catch
+        {
+            // Fallback seguro al ícono del sistema si el recurso no pudiera abrirse
+        }
+        return System.Drawing.SystemIcons.Shield;
     }
 
     public void ShowNotification(string title, string message, bool isWarning = false)

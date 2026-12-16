@@ -22,7 +22,7 @@ public static class Program
 {
     public const string ServiceName = "LockSuiteService";
     public const string DisplayName = "LockSuite Filtering Service";
-    public const string Version = "0.6.5";
+    public const string Version = "0.6.6";
 
     public static int Main(string[] args)
     {

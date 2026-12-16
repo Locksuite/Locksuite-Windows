@@ -265,5 +265,40 @@ public class IpcProtocolTests : IDisposable
         Assert.False(_configManager.SniInspectionEnabled);
     }
 
+    [Fact]
+    public void CaptivePortal_StartAndEnd_WorkWithoutAdminToken()
+    {
+        var captive = new LockSuite.Service.CaptivePortal.CaptivePortalManager(
+            NullLogger<LockSuite.Service.CaptivePortal.CaptivePortalManager>.Instance,
+            _wfpManager,
+            new DnsConfigurator(NullLogger<DnsConfigurator>.Instance),
+            isDnsListening: () => false,
+            localAddressProvider: () => new[] { System.Net.IPAddress.Parse("192.168.1.1") });
+
+        var serverWithPortal = new NamedPipeServer(
+            NullLogger<NamedPipeServer>.Instance,
+            _configManager,
+            _securityManager,
+            _wfpManager,
+            _dnsResolver,
+            _learningManager,
+            captivePortal: captive);
+
+        var startResp = serverWithPortal.ProcessRequest(new IpcRequest
+        {
+            Command = "StartCaptivePortal",
+            Payload = "5"
+        });
+        Assert.True(startResp.Success, startResp.ErrorMessage);
+        Assert.True(captive.IsActive);
+
+        var endResp = serverWithPortal.ProcessRequest(new IpcRequest
+        {
+            Command = "EndCaptivePortal"
+        });
+        Assert.True(endResp.Success, endResp.ErrorMessage);
+        Assert.False(captive.IsActive);
+    }
+
     private static bool initOk(IpcResponse r) => r.Success;
 }

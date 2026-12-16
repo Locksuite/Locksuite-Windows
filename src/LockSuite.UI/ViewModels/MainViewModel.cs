@@ -28,6 +28,9 @@ public sealed class MainViewModel : ViewModelBase
     private bool _allowLocalNetwork;
     private bool _captivePortalActive;
     private string _captivePortalBannerText = "";
+    private string? _captivePortalUrl;
+    private int _captivePortalRemainingSeconds;
+    private bool _isStartingCaptivePortal;
     private bool _isPasswordConfigured;
     private int _activeDynamicRulesCount;
     private long _totalQueries;
@@ -35,6 +38,7 @@ public sealed class MainViewModel : ViewModelBase
     private long _blockedQueries;
     private int _whitelistPatternsCount;
     private string _searchQuery = "";
+    private string _userSearchQuery = "";
 
     // Modo de prueba
     private bool _isTrialActive;
@@ -46,7 +50,7 @@ public sealed class MainViewModel : ViewModelBase
     private bool _isAuthenticated;
     private string? _sessionToken;
     private string _statusMessage = "Conectando al servicio LockSuite...";
-    private string _activeTab = "Estado";
+    private string _activeTab = "Inicio";
     private WindowsServiceState _serviceState = WindowsServiceState.Unknown;
     private string? _lastIpcError;
 
@@ -171,7 +175,12 @@ public sealed class MainViewModel : ViewModelBase
         set
         {
             if (SetProperty(ref _captivePortalActive, value))
+            {
                 OnPropertyChanged(nameof(DnsSummaryText));
+                OnPropertyChanged(nameof(SidebarStatusText));
+                OnPropertyChanged(nameof(SidebarStatusBackground));
+                OnPropertyChanged(nameof(SidebarStatusForeground));
+            }
         }
     }
 
@@ -179,6 +188,76 @@ public sealed class MainViewModel : ViewModelBase
     {
         get => _captivePortalBannerText;
         set => SetProperty(ref _captivePortalBannerText, value);
+    }
+
+    public string? CaptivePortalUrl
+    {
+        get => _captivePortalUrl;
+        set
+        {
+            if (SetProperty(ref _captivePortalUrl, value))
+                OnPropertyChanged(nameof(HasCaptivePortalUrl));
+        }
+    }
+
+    public bool HasCaptivePortalUrl => !string.IsNullOrWhiteSpace(_captivePortalUrl);
+
+    public int CaptivePortalRemainingSeconds
+    {
+        get => _captivePortalRemainingSeconds;
+        set
+        {
+            if (SetProperty(ref _captivePortalRemainingSeconds, value))
+                OnPropertyChanged(nameof(CaptivePortalRemainingDisplay));
+        }
+    }
+
+    public string CaptivePortalRemainingDisplay
+    {
+        get
+        {
+            int s = Math.Max(0, _captivePortalRemainingSeconds);
+            return $"{s / 60:00}:{s % 60:00}";
+        }
+    }
+
+    public bool IsStartingCaptivePortal
+    {
+        get => _isStartingCaptivePortal;
+        set => SetProperty(ref _isStartingCaptivePortal, value);
+    }
+
+    public string SidebarStatusText
+    {
+        get
+        {
+            if (!IsConnected) return "Sin conexión";
+            if (IsSimulationMode || !IsWfpActive || IsDnsDown) return "Atención";
+            if (CaptivePortalActive) return "Portal Wi-Fi";
+            return "Protegido";
+        }
+    }
+
+    public string SidebarStatusBackground
+    {
+        get
+        {
+            if (!IsConnected) return "#FCE8E6";
+            if (IsSimulationMode || !IsWfpActive || IsDnsDown) return "#FEF7E0";
+            if (CaptivePortalActive) return "#E8F0FE";
+            return "#E6F4EA";
+        }
+    }
+
+    public string SidebarStatusForeground
+    {
+        get
+        {
+            if (!IsConnected) return "#C5221F";
+            if (IsSimulationMode || !IsWfpActive || IsDnsDown) return "#B06000";
+            if (CaptivePortalActive) return "#1967D2";
+            return "#137333";
+        }
     }
 
     public bool FailClosed
@@ -301,6 +380,9 @@ public sealed class MainViewModel : ViewModelBase
         OnPropertyChanged(nameof(HeroBannerTitle));
         OnPropertyChanged(nameof(HeroBannerSubtitle));
         OnPropertyChanged(nameof(DisconnectedBannerText));
+        OnPropertyChanged(nameof(SidebarStatusText));
+        OnPropertyChanged(nameof(SidebarStatusBackground));
+        OnPropertyChanged(nameof(SidebarStatusForeground));
     }
 
     public bool LearningMode
@@ -353,6 +435,18 @@ public sealed class MainViewModel : ViewModelBase
             if (SetProperty(ref _searchQuery, value ?? ""))
             {
                 ApplyPackFilter();
+            }
+        }
+    }
+
+    public string UserSearchQuery
+    {
+        get => _userSearchQuery;
+        set
+        {
+            if (SetProperty(ref _userSearchQuery, value ?? ""))
+            {
+                ApplyUserAppFilter();
             }
         }
     }
@@ -410,6 +504,18 @@ public sealed class MainViewModel : ViewModelBase
     /// mitmachim.top), en el orden del catalogo. Son las mismas instancias que en <see cref="Packs"/>.
     /// </summary>
     public ObservableCollection<PackViewModel> ServicePacks { get; } = new();
+
+    /// <summary>Aplicaciones permitidas para el lanzador principal del usuario.</summary>
+    public ObservableCollection<AppShortcutViewModel> UserApps { get; } = new();
+    public ObservableCollection<AppShortcutViewModel> FilteredUserApps { get; } = new();
+
+    /// <summary>Otros sitios personalizados permitidos por el tutor (fuera del catálogo de tarjetas).</summary>
+    public ObservableCollection<AppShortcutViewModel> CustomUserApps { get; } = new();
+    public ObservableCollection<AppShortcutViewModel> FilteredCustomUserApps { get; } = new();
+
+    public bool HasAnyUserApps => FilteredUserApps.Count > 0 || FilteredCustomUserApps.Count > 0;
+    public bool HasCustomUserApps => FilteredCustomUserApps.Count > 0;
+    public bool HasGoogleAccountShortcut => UserApps.Any(a => a.Key == ServiceVisualRegistry.GoogleAccountLoginId);
 
     public ObservableCollection<BlockedDomainEvent> RecentBlocked { get; } = new();
 
@@ -488,9 +594,19 @@ public sealed class MainViewModel : ViewModelBase
                 CaptivePortalActive = status.CaptivePortalActive;
                 if (status.CaptivePortalActive)
                 {
+                    CaptivePortalRemainingSeconds = status.CaptivePortalRemainingSeconds;
+                    if (!string.IsNullOrWhiteSpace(status.CaptivePortalUrl))
+                    {
+                        CaptivePortalUrl = status.CaptivePortalUrl;
+                    }
                     int s = status.CaptivePortalRemainingSeconds;
                     CaptivePortalBannerText = $"Modo portal cautivo activo: quedan {s / 60} min {s % 60} s. " +
                         "Podés abrir la página de la red Wi-Fi. Al terminar, el filtro vuelve solo.";
+                }
+                else
+                {
+                    CaptivePortalRemainingSeconds = 0;
+                    CaptivePortalUrl = null;
                 }
 
                 StatusMessage = IsWfpActive
@@ -661,7 +777,101 @@ public sealed class MainViewModel : ViewModelBase
             }
 
             ApplyPackFilter();
+            RebuildUserShortcuts();
         }
+    }
+
+    public void RebuildUserShortcuts()
+    {
+        UserApps.Clear();
+        CustomUserApps.Clear();
+
+        bool allowGoogleAccounts = Packs.Any(p =>
+            p.Enabled && !p.Blocks &&
+            p.Domains.Any(d => DomainMatcher.PatternMatches(d, "accounts.google.com")));
+
+        bool insertedGoogleLogin = false;
+
+        foreach (var sp in ServicePacks)
+        {
+            if (!sp.Enabled || string.IsNullOrWhiteSpace(sp.OpenUrl)) continue;
+
+            UserApps.Add(AppShortcutViewModel.FromPresetPack(sp));
+
+            if (!insertedGoogleLogin &&
+                allowGoogleAccounts &&
+                string.Equals(sp.Id, Presets.IdGmail, StringComparison.OrdinalIgnoreCase))
+            {
+                UserApps.Add(AppShortcutViewModel.GoogleAccountLoginShortcut());
+                insertedGoogleLogin = true;
+            }
+        }
+
+        if (!insertedGoogleLogin && allowGoogleAccounts)
+        {
+            UserApps.Insert(0, AppShortcutViewModel.GoogleAccountLoginShortcut());
+        }
+
+        // Otros sitios web agregados por el tutor (fuera del catálogo)
+        var knownHosts = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "accounts.google.com" };
+        foreach (var app in UserApps)
+        {
+            if (Uri.TryCreate(app.Url, UriKind.Absolute, out var u))
+            {
+                knownHosts.Add(u.Host);
+            }
+        }
+
+        foreach (var pack in Packs.Where(p => !p.BuiltIn && !p.Blocks && p.Enabled))
+        {
+            foreach (var raw in pack.Domains)
+            {
+                string pat = DomainMatcher.Normalize(raw);
+                if (string.IsNullOrWhiteSpace(pat) || pat.Contains('*')) continue;
+
+                string host = pat.StartsWith('=') || pat.StartsWith('.') ? pat[1..] : pat;
+                if (!DomainMatcher.IsValidPattern(host)) continue;
+                if (Presets.LooksLikeCertificateInfrastructure(host)) continue;
+                if (IsHardBlocked(host)) continue;
+                if (!knownHosts.Add(host)) continue;
+
+                CustomUserApps.Add(AppShortcutViewModel.FromCustomDomain(host, pack.Name));
+            }
+        }
+
+        OnPropertyChanged(nameof(HasGoogleAccountShortcut));
+        ApplyUserAppFilter();
+    }
+
+    public void ApplyUserAppFilter()
+    {
+        string q = _userSearchQuery.Trim();
+
+        FilteredUserApps.Clear();
+        foreach (var app in UserApps)
+        {
+            if (string.IsNullOrEmpty(q) ||
+                app.Title.Contains(q, StringComparison.OrdinalIgnoreCase) ||
+                app.Subtitle.Contains(q, StringComparison.OrdinalIgnoreCase) ||
+                app.Url.Contains(q, StringComparison.OrdinalIgnoreCase))
+            {
+                FilteredUserApps.Add(app);
+            }
+        }
+
+        FilteredCustomUserApps.Clear();
+        foreach (var app in CustomUserApps)
+        {
+            if (string.IsNullOrEmpty(q) ||
+                app.Title.Contains(q, StringComparison.OrdinalIgnoreCase) ||
+                app.Subtitle.Contains(q, StringComparison.OrdinalIgnoreCase))
+            {
+                FilteredCustomUserApps.Add(app);
+            }
+        }
+
+        OnPropertyChanged(nameof(HasAnyUserApps));
+        OnPropertyChanged(nameof(HasCustomUserApps));
     }
 
     public void ApplyPackFilter()
@@ -771,7 +981,11 @@ public sealed class MainViewModel : ViewModelBase
     public Task<(bool Success, bool SessionExpired, string? Error)> TogglePackDetailedAsync(PackViewModel pack)
         => ExecuteTutorMutationAsync(
             token => _client.TogglePackDetailedAsync(pack.Name, pack.Enabled, token),
-            RefreshDataAsync);
+            async () =>
+            {
+                RebuildUserShortcuts();
+                await RefreshDataAsync();
+            });
 
     public Task<(bool Success, bool SessionExpired, string? Error)> AddDomainDetailedAsync(string domain, string? packName)
         => ExecuteTutorMutationAsync(
@@ -814,6 +1028,117 @@ public sealed class MainViewModel : ViewModelBase
         => ExecuteTutorMutationAsync(
             token => _client.SetSniInspectionDetailedAsync(enabled, token),
             RefreshDataAsync);
+
+    public async Task<(bool Success, string? PortalUrl, string? Error)> StartCaptivePortalForUserAsync(int minutes = 5)
+    {
+        IsStartingCaptivePortal = true;
+        try
+        {
+            var (ok, dto, err) = await _client.StartCaptivePortalWithInfoAsync(minutes, _sessionToken);
+            if (ok)
+            {
+                if (!string.IsNullOrWhiteSpace(dto?.PortalUrl))
+                {
+                    CaptivePortalUrl = dto.PortalUrl;
+                }
+                await RefreshDataAsync();
+                return (true, CaptivePortalUrl ?? dto?.PortalUrl, null);
+            }
+            return (false, null, err ?? "No se pudo activar el portal cautivo.");
+        }
+        finally
+        {
+            IsStartingCaptivePortal = false;
+        }
+    }
+
+    public async Task<(bool Success, string? Error)> EndCaptivePortalForUserAsync()
+    {
+        var (_, _, err) = await _client.EndCaptivePortalDetailedAsync(_sessionToken);
+        await RefreshDataAsync();
+        return (err == null, err);
+    }
+
+    public async Task<(bool Success, bool SessionExpired, string? Error)> AddCustomBlockedDomainDetailedAsync(string domain)
+    {
+        string normalized = DomainMatcher.Normalize(domain);
+        if (!DomainMatcher.IsValidPattern(normalized))
+        {
+            return (false, false, $"El patrón '{domain}' no es válido.");
+        }
+
+        var cfg = await _client.GetConfigAsync() ?? BuildLocalConfigSnapshot();
+        cfg.Packs ??= new List<DomainPack>();
+
+        var blockPack = cfg.Packs.FirstOrDefault(p =>
+            !p.BuiltIn && p.Blocks &&
+            string.Equals(p.Name, DomainBackupText.CustomBlockedPackName, StringComparison.OrdinalIgnoreCase));
+
+        if (blockPack == null)
+        {
+            blockPack = new DomainPack
+            {
+                Name = DomainBackupText.CustomBlockedPackName,
+                BuiltIn = false,
+                Blocks = true,
+                Enabled = true,
+                Domains = new List<string>()
+            };
+            cfg.Packs.Add(blockPack);
+        }
+
+        blockPack.Enabled = true;
+        if (!blockPack.Domains.Exists(d => string.Equals(DomainMatcher.Normalize(d), normalized, StringComparison.OrdinalIgnoreCase)))
+        {
+            blockPack.Domains.Add(normalized);
+        }
+
+        return await ExecuteTutorMutationAsync(
+            token => _client.SaveConfigDetailedAsync(cfg, token),
+            async () =>
+            {
+                await ReloadConfigAsync();
+                await RefreshDataAsync();
+            });
+    }
+
+    public async Task<string> ExportDomainsBackupAsync()
+    {
+        var cfg = await _client.GetConfigAsync() ?? BuildLocalConfigSnapshot();
+        return DomainBackupText.Export(cfg);
+    }
+
+    public async Task<(bool Success, bool SessionExpired, DomainBackupImportResult? Result, string? Error)> ImportDomainsBackupAsync(
+        string fileContent,
+        bool replaceCustomInSimpleMode = false)
+    {
+        var currentCfg = await _client.GetConfigAsync() ?? BuildLocalConfigSnapshot();
+        var importResult = DomainBackupText.Import(fileContent, currentCfg, replaceCustomInSimpleMode);
+        if (!importResult.Success || importResult.Config == null)
+        {
+            return (false, false, importResult, importResult.ErrorMessage ?? "No se pudo leer el archivo de dominios.");
+        }
+
+        var (ok, expired, err) = await ExecuteTutorMutationAsync(
+            token => _client.SaveConfigDetailedAsync(importResult.Config, token),
+            async () =>
+            {
+                await ReloadConfigAsync();
+                await RefreshDataAsync();
+            });
+
+        return (ok, expired, importResult, err);
+    }
+
+    private WhitelistConfig BuildLocalConfigSnapshot() => new()
+    {
+        Version = WhitelistConfig.CurrentVersion,
+        FailClosed = FailClosed,
+        LearningMode = LearningMode,
+        AllowLocalNetwork = AllowLocalNetwork,
+        SniInspectionEnabled = SniInspectionEnabled,
+        Packs = Packs.Select(p => p.ToModel()).ToList()
+    };
 
     public Task<(bool Success, bool SessionExpired, string? Error)> StartCaptivePortalDetailedAsync(int minutes)
         => ExecuteTutorMutationAsync(

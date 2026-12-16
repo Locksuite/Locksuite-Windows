@@ -1,0 +1,405 @@
+# LockSuite Windows - Copia de seguridad de dominios (permitidos y prohibidos)
+# Fecha: 2026-12-16 15:00:00 -03:00
+# Formato: 1
+#
+# Sintaxis de patrones:
+#   ejemplo.com      -> permite/bloquea ejemplo.com y todos sus subdominios
+#   =ejemplo.com     -> solo el host exacto ejemplo.com
+#   lh*.ejemplo.com  -> comodín dentro de la primera etiqueta
+#
+# Podés guardar este archivo como respaldo, editarlo o importarlo desde Configuración.
+
+[OPCIONES]
+AllowLocalNetwork=false
+SniInspectionEnabled=true
+LearningMode=true
+
+[PAQUETES_PERMITIDOS_ACTIVOS]
+# Paquetes de fábrica habilitados:
+system | Esenciales del sistema
+windows-update | Actualizaciones de Windows y Defender
+browser-updates | Actualizaciones de navegadores y sus certificados
+gmail | Gmail
+google-chat | Google Chat
+google-drive | Google Drive
+google-photos | Google Fotos
+prog | prog.co.il
+mitmachim | mitmachim.top
+web-commons | Recursos web comunes (fuentes y librerías)
+captcha | Verificación «no soy un robot»
+mercadopago | Mercado Pago
+
+[PAQUETES_PERMITIDOS_DESACTIVADOS]
+# Paquetes de fábrica desactivados:
+google-docs | Google Docs
+google-keep | Google Keep
+google-calendar | Google Calendar
+google-contacts | Google Contacts
+google-meet | Google Meet
+google-translate | Google Traductor
+zoom | Zoom
+sefaria | Sefaria
+hebrewbooks | HebrewBooks
+alhatorah | AlHaTorah
+kolhalashon | Kol Halashon
+otzar | Otzar HaHochma
+hebcal | Hebcal
+myzmanim | MyZmanim
+kore | kore.co.il
+jdn | jdn.co.il
+arca | ARCA (Clave Fiscal)
+mi-argentina | Mi Argentina (trámites)
+
+[PAQUETES_BLOQUEO]
+# Paquetes de bloqueo fijo:
+kosher-block | Bloqueo fijo: buscador de Google y Gemini | ACTIVO
+
+[DOMINIOS_PERMITIDOS_PERSONALIZADOS]
+# Dominios permitidos personalizados (agregados por el administrador):
+
+[DOMINIOS_EXCLUIDOS_DE_PAQUETES]
+# Dominios de fábrica quitados manualmente de un paquete:
+
+[DOMINIOS_PROHIBIDOS]
+# Dominios PROHIBIDOS (bloqueo fijo kosher + bloqueos personalizados):
+# --- Bloqueo fijo: buscador de Google y Gemini (ACTIVO) ---
+=google.com
+www.google.com
+ipv4.google.com
+ipv6.google.com
+encrypted.google.com
+images.google.com
+lens.google.com
+news.google.com
+books.google.com
+=google.com.ar
+www.google.com.ar
+=google.co.il
+www.google.co.il
+cse.google.com
+search.google.com
+m.google.com
+scholar.google.com
+videos.google.com
+shopping.google.com
+translate.goog
+translate.googleusercontent.com
+colab.research.google.com
+webcache.googleusercontent.com
+play.google.com
+maps.google.com
+script.google.com
+sites.google.com
+storage.googleapis.com
+play.mercadolibre.com.ar
+play.mercadolibre.com
+gemini.google.com
+bard.google.com
+gemini.google
+aistudio.google.com
+notebooklm.google.com
+notebooklm.google
+labs.google
+labs.google.com
+assistant.google.com
+jules.google.com
+opal.withgoogle.com
+gemini.gstatic.com
+generativelanguage.googleapis.com
+aiplatform.googleapis.com
+*-aiplatform.googleapis.com
+robinfrontend-pa.googleapis.com
+robinfrontend-pa.clients6.google.com
+geminiweb-pa.googleapis.com
+geminiweb-pa.clients6.google.com
+opa-pa.googleapis.com
+opa-pa.clients6.google.com
+aisandbox-pa.googleapis.com
+alkalicore-pa.googleapis.com
+alkalicore-pa.clients6.google.com
+alkalimakersuite-pa.clients6.google.com
+appsgenaiserver-pa.clients6.google.com
+ogads-pa.clients6.google.com
+
+[RESUMEN_TODOS_LOS_DOMINIOS_PERMITIDOS]
+# Inventario completo de todos los dominios PERMITIDOS actualmente:
+# --- Esenciales del sistema (system) ---
+time.windows.com
+ntp.org
+msftconnecttest.com
+msftncsi.com
+ocsp.digicert.com
+crl3.digicert.com
+crl4.digicert.com
+cacerts.digicert.com
+ocsp.globalsign.com
+ocsp2.globalsign.com
+crl.globalsign.com
+secure.globalsign.com
+lencr.org
+amazontrust.com
+ocsp.sectigo.com
+crl.sectigo.com
+crt.sectigo.com
+ocsp.comodoca.com
+crl.comodoca.com
+crt.comodoca.com
+ocsp.usertrust.com
+crl.usertrust.com
+crt.usertrust.com
+ocsps.ssl.com
+crls.ssl.com
+cert.ssl.com
+repository.certum.pl
+crl.certum.pl
+ocsp-certum.com
+apps.identrust.com
+ocsp.entrust.net
+crl.entrust.net
+aia.entrust.net
+status.geotrust.com
+crl.geotrust.com
+ocsp.thawte.com
+crl.thawte.com
+status.rapidssl.com
+ocsp.quovadisglobal.com
+crl.quovadisglobal.com
+trust.quovadisglobal.com
+crl.verisign.com
+ocsp.verisign.com
+ocsp.godaddy.com
+crl.godaddy.com
+certificates.godaddy.com
+ocsp.starfieldtech.com
+crl.starfieldtech.com
+certificates.starfieldtech.com
+msocsp.com
+oneocsp.microsoft.com
+crl.microsoft.com
+mscrl.microsoft.com
+ctldl.windowsupdate.com
+pki.goog
+# --- Actualizaciones de Windows y Defender (windows-update) ---
+update.microsoft.com
+windowsupdate.microsoft.com
+windowsupdate.com
+delivery.mp.microsoft.com
+dsp.mp.microsoft.com
+emdl.ws.microsoft.com
+download.microsoft.com
+definitionupdates.microsoft.com
+go.microsoft.com
+wdcp.microsoft.com
+wdcpalt.microsoft.com
+wd.microsoft.com
+smartscreen.microsoft.com
+smartscreen-prod.microsoft.com
+checkappexec.microsoft.com
+urs.microsoft.com
+# --- Actualizaciones de navegadores y sus certificados (browser-updates) ---
+msedge.api.cdp.microsoft.com
+edge.microsoft.com
+tools.google.com
+update.googleapis.com
+dl.google.com
+edgedl.me.gvt1.com
+clients2.google.com
+clients2.googleusercontent.com
+firefox.settings.services.mozilla.com
+firefox-settings-attachments.cdn.mozilla.net
+content-signature-2.cdn.mozilla.net
+aus5.mozilla.org
+download.mozilla.org
+download-installer.cdn.mozilla.net
+addons.mozilla.org
+addons.cdn.mozilla.net
+# --- Gmail (gmail) ---
+accounts.google.com
+accounts.google.com.ar
+accounts.google.co.il
+accounts.youtube.com
+myaccount.google.com
+gds.google.com
+policies.google.com
+ogs.google.com
+apis.google.com
+clients1.google.com
+clients2.google.com
+clients3.google.com
+clients4.google.com
+clients5.google.com
+clients6.google.com
+www.googleapis.com
+content.googleapis.com
+oauth2.googleapis.com
+oauthaccountmanager.googleapis.com
+www.gstatic.com
+ssl.gstatic.com
+fonts.gstatic.com
+fonts.googleapis.com
+lh*.googleusercontent.com
+mail.google.com
+gmail.com
+googlemail.com
+mail-attachment.google.com
+mail-attachment.googleusercontent.com
+ci*.googleusercontent.com
+drive-thirdparty.googleusercontent.com
+lh*.google.com
+client-channel.google.com
+contacts.google.com
+calendar.google.com
+tasks.google.com
+keep.google.com
+# --- Google Chat (google-chat) ---
+accounts.google.com
+accounts.google.com.ar
+accounts.google.co.il
+accounts.youtube.com
+myaccount.google.com
+gds.google.com
+policies.google.com
+ogs.google.com
+apis.google.com
+clients1.google.com
+clients2.google.com
+clients3.google.com
+clients4.google.com
+clients5.google.com
+clients6.google.com
+www.googleapis.com
+content.googleapis.com
+oauth2.googleapis.com
+oauthaccountmanager.googleapis.com
+www.gstatic.com
+ssl.gstatic.com
+fonts.gstatic.com
+fonts.googleapis.com
+lh*.googleusercontent.com
+chat.google.com
+client-channel.google.com
+contacts.google.com
+ci*.googleusercontent.com
+# --- Google Drive (google-drive) ---
+accounts.google.com
+accounts.google.com.ar
+accounts.google.co.il
+accounts.youtube.com
+myaccount.google.com
+gds.google.com
+policies.google.com
+ogs.google.com
+apis.google.com
+clients1.google.com
+clients2.google.com
+clients3.google.com
+clients4.google.com
+clients5.google.com
+clients6.google.com
+www.googleapis.com
+content.googleapis.com
+oauth2.googleapis.com
+oauthaccountmanager.googleapis.com
+www.gstatic.com
+ssl.gstatic.com
+fonts.gstatic.com
+fonts.googleapis.com
+lh*.googleusercontent.com
+drive.google.com
+drive.usercontent.google.com
+docs.google.com
+sheets.google.com
+slides.google.com
+forms.google.com
+spreadsheets.google.com
+drivefrontend-pa.googleapis.com
+drivelabels.googleapis.com
+fcmconnection.googleapis.com
+signaler-pa.googleapis.com
+drive-thirdparty.googleusercontent.com
+*-docs.googleusercontent.com
+*-apidata.googleusercontent.com
+lh*.google.com
+inputtools.google.com
+contacts.google.com
+# --- Google Fotos (google-photos) ---
+accounts.google.com
+accounts.google.com.ar
+accounts.google.co.il
+accounts.youtube.com
+myaccount.google.com
+gds.google.com
+policies.google.com
+ogs.google.com
+apis.google.com
+clients1.google.com
+clients2.google.com
+clients3.google.com
+clients4.google.com
+clients5.google.com
+clients6.google.com
+www.googleapis.com
+content.googleapis.com
+oauth2.googleapis.com
+oauthaccountmanager.googleapis.com
+www.gstatic.com
+ssl.gstatic.com
+fonts.gstatic.com
+fonts.googleapis.com
+lh*.googleusercontent.com
+photos.google.com
+photos.app.goo.gl
+fife.usercontent.google.com
+photosdata-pa.googleapis.com
+photos.googleapis.com
+photosfirstparty-pa.googleapis.com
+photoslibrary.googleapis.com
+video-downloads.googleusercontent.com
+ap*.googleusercontent.com
+lh*.google.com
+# --- prog.co.il (prog) ---
+prog.co.il
+prod-progsite-s3.s3.eu-central-1.wasabisys.com
+s3.eu-central-003.backblazeb2.com
+challenges.cloudflare.com
+recaptcha.net
+code.jquery.com
+cdnjs.cloudflare.com
+cdn.jsdelivr.net
+www.hebcal.com
+cdn.userway.org
+api.userway.org
+accounts.google.com
+accounts.youtube.com
+ssl.gstatic.com
+www.gstatic.com
+fonts.gstatic.com
+# --- mitmachim.top (mitmachim) ---
+mitmachim.top
+fonts.googleapis.com
+fonts.gstatic.com
+accounts.google.com
+accounts.youtube.com
+ssl.gstatic.com
+www.gstatic.com
+# --- Recursos web comunes (fuentes y librerías) (web-commons) ---
+fonts.googleapis.com
+fonts.gstatic.com
+cdnjs.cloudflare.com
+ajax.googleapis.com
+code.jquery.com
+stackpath.bootstrapcdn.com
+maxcdn.bootstrapcdn.com
+use.fontawesome.com
+kit.fontawesome.com
+ka-f.fontawesome.com
+# --- Verificación «no soy un robot» (captcha) ---
+challenges.cloudflare.com
+hcaptcha.com
+recaptcha.net
+# --- Mercado Pago (mercadopago) ---
+mercadopago.com.ar
+mercadopago.com
+=www.mercadolibre.com
+api.mercadolibre.com
+mlstatic.com

@@ -36,15 +36,51 @@ namespace LockSuite.Service.CaptivePortal;
 ///        puerto 80 para detección NCSI de Windows y sigue la cadena de redirección del portal para
 ///        habilitar únicamente puertos 80/443 en los hosts reales del portal cautivo (sin abrir internet).
 ///   - Al vencer o terminar, todas las reglas temporales se revocan y NRPT se vuelve a aplicar sola.
-///   - Requiere contraseña del tutor (lo exige la capa IPC).
+///   - Accesible para el usuario sin contraseña de tutor, manteniendo bloqueo estricto de destinos
+///     no-portal (buscador de Google, Gemini, MSN, Bing, YouTube, redes sociales).
 /// </summary>
 public sealed class CaptivePortalManager : IDisposable
 {
     private const byte ProtoTcp = 6;
     private const byte ProtoUdp = 17;
     private const string NcsiConnectTestUrl = "http://www.msftconnecttest.com/connecttest.txt";
+    private const string NcsiRedirectUrl = "http://www.msftconnecttest.com/redirect";
+    private const string NcsiRootRedirectUrl = "http://msftconnecttest.com/redirect";
     private const string NcsiLegacyUrl = "http://www.msftncsi.com/ncsi.txt";
-    private static readonly string[] NcsiProbeHosts = { "www.msftconnecttest.com", "www.msftncsi.com" };
+    private static readonly string[] NcsiProbeHosts =
+    {
+        "www.msftconnecttest.com",
+        "msftconnecttest.com",
+        "www.msftncsi.com",
+        "msftncsi.com"
+    };
+    private static readonly string[] DisallowedPortalConsumerDomains =
+    {
+        "go.microsoft.com",
+        "aka.ms",
+        "msn.com",
+        "bing.com",
+        "live.com",
+        "outlook.com",
+        "office.com",
+        "www.microsoft.com",
+        "youtube.com",
+        "youtu.be",
+        "googlevideo.com",
+        "ytimg.com",
+        "facebook.com",
+        "fb.com",
+        "fbcdn.net",
+        "instagram.com",
+        "tiktok.com",
+        "twitter.com",
+        "x.com",
+        "reddit.com",
+        "whatsapp.com",
+        "whatsapp.net",
+        "telegram.org",
+        "t.me"
+    };
     private const int MaxHtmlProbeBytes = 64 * 1024;
     private const int MaxReferencedHosts = 32;
 
@@ -91,14 +127,20 @@ public sealed class CaptivePortalManager : IDisposable
 
     private Timer? _timer;
     private CancellationTokenSource? _probeCts;
+    private Task? _initialProbeTask;
     private DateTimeOffset _endsAtUtc;
     private bool _active;
     private bool _disposed;
+    private string? _lastDetectedPortalUrl;
+    private PortalProbeOutcome _lastProbeOutcome = PortalProbeOutcome.NoRedirect;
 
     public event Action? Ended;
 
     public const int MaxMinutes = 15;
     public const int DefaultMinutes = 5;
+
+    public string? LastDetectedPortalUrl { get { lock (_lock) { return _lastDetectedPortalUrl; } } }
+    internal PortalProbeOutcome LastProbeOutcome { get { lock (_lock) { return _lastProbeOutcome; } } }
 
     public CaptivePortalManager(
         ILogger<CaptivePortalManager> logger,
@@ -205,6 +247,8 @@ public sealed class CaptivePortalManager : IDisposable
 
             _endsAtUtc = DateTimeOffset.UtcNow.Add(window);
             _active = true;
+            _lastDetectedPortalUrl = null;
+            _lastProbeOutcome = PortalProbeOutcome.NoRedirect;
 
             _timer?.Dispose();
             _timer = new Timer(_ => End(), null, window, Timeout.InfiniteTimeSpan);
@@ -215,15 +259,34 @@ public sealed class CaptivePortalManager : IDisposable
             _logger.LogWarning(
                 "Modo portal cautivo ACTIVADO por {Min} min. Gateways/DNS abiertos: {Count} (locales={Local}, DNS públicos={PublicDns}).",
                 minutes, openedCount, locals?.Count ?? 0, publicDns.Count);
-        }
 
-        // 4. Sondear redirección del portal cautivo en segundo plano (el servicio tiene AppId en WFP).
-        if (_localAddressProvider is null)
-        {
-            _ = Task.Run(() => DiscoverAndAllowPortalHostsAsync(probeToken), probeToken);
+            if (_localAddressProvider is null)
+            {
+                _initialProbeTask = Task.Run(() => DiscoverAndAllowPortalHostsAsync(probeToken), probeToken);
+            }
+            else
+            {
+                _initialProbeTask = null;
+            }
         }
 
         return openedCount;
+    }
+
+    public async Task WaitForInitialProbeAsync(TimeSpan timeout, CancellationToken ct = default)
+    {
+        Task? probeTask;
+        lock (_lock)
+        {
+            probeTask = _initialProbeTask;
+        }
+        if (probeTask == null || probeTask.IsCompleted) return;
+
+        try
+        {
+            await Task.WhenAny(probeTask, Task.Delay(timeout, ct));
+        }
+        catch (OperationCanceledException) { }
     }
 
     /// <summary>Cierra la ventana antes de tiempo y restaura la redirección NRPT.</summary>
@@ -235,6 +298,9 @@ public sealed class CaptivePortalManager : IDisposable
             if (!_active) return;
             wasActive = true;
             _active = false;
+            _lastDetectedPortalUrl = null;
+            _lastProbeOutcome = PortalProbeOutcome.NoRedirect;
+            _initialProbeTask = null;
             CancelProbeLocked();
             _timer?.Dispose();
             _timer = null;
@@ -267,6 +333,9 @@ public sealed class CaptivePortalManager : IDisposable
             if (_disposed) return;
             _disposed = true;
             _active = false;
+            _lastDetectedPortalUrl = null;
+            _lastProbeOutcome = PortalProbeOutcome.NoRedirect;
+            _initialProbeTask = null;
             CancelProbeLocked();
             _timer?.Dispose();
             _timer = null;
@@ -297,7 +366,8 @@ public sealed class CaptivePortalManager : IDisposable
     {
         try
         {
-            // A. Permitir puerto 80 hacia hosts de prueba NCSI para que Windows detecte el portal cautivo.
+            // A. Permitir puerto 80 hacia hosts de prueba NCSI para que Windows detecte el portal cautivo
+            //    (incluye www.msftconnecttest.com y msftconnecttest.com para /redirect).
             foreach (string probeHost in NcsiProbeHosts)
             {
                 if (ct.IsCancellationRequested) return;
@@ -314,13 +384,47 @@ public sealed class CaptivePortalManager : IDisposable
                 ResolveHostAddressesWithRetryAsync,
                 ct);
 
+            if (outcome != PortalProbeOutcome.DetectedPortalRedirect && !ct.IsCancellationRequested)
+            {
+                var redirectOutcome = await ProbePortalChainAsync(
+                    http,
+                    NcsiRedirectUrl,
+                    ResolveHostAddressesWithRetryAsync,
+                    ct);
+                if (redirectOutcome == PortalProbeOutcome.DetectedPortalRedirect)
+                {
+                    outcome = redirectOutcome;
+                }
+            }
+
+            if (outcome != PortalProbeOutcome.DetectedPortalRedirect && !ct.IsCancellationRequested)
+            {
+                var rootRedirectOutcome = await ProbePortalChainAsync(
+                    http,
+                    NcsiRootRedirectUrl,
+                    ResolveHostAddressesWithRetryAsync,
+                    ct);
+                if (rootRedirectOutcome == PortalProbeOutcome.DetectedPortalRedirect)
+                {
+                    outcome = rootRedirectOutcome;
+                }
+            }
+
             if (outcome == PortalProbeOutcome.NoRedirect && !ct.IsCancellationRequested)
             {
-                await ProbePortalChainAsync(
+                outcome = await ProbePortalChainAsync(
                     http,
                     NcsiLegacyUrl,
                     ResolveHostAddressesWithRetryAsync,
                     ct);
+            }
+
+            lock (_lock)
+            {
+                if (_active && !ct.IsCancellationRequested)
+                {
+                    _lastProbeOutcome = outcome;
+                }
             }
         }
         catch (OperationCanceledException)
@@ -348,6 +452,7 @@ public sealed class CaptivePortalManager : IDisposable
     {
         var visited = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         string? currentUrl = startUrl;
+        string? detectedLandingUrl = null;
         bool sawRedirect = false;
 
         for (int hop = 0; hop < 6 && !string.IsNullOrEmpty(currentUrl) && !ct.IsCancellationRequested; hop++)
@@ -382,7 +487,7 @@ public sealed class CaptivePortalManager : IDisposable
                         : new Uri(currentUri, resp.Headers.Location);
 
                     if ((nextUri.Scheme == Uri.UriSchemeHttp || nextUri.Scheme == Uri.UriSchemeHttps) &&
-                        !IsHardBlockedHost(nextUri.Host))
+                        !IsBlockedPortalDestination(nextUri.Host))
                     {
                         var portalIps = await resolveHostAsync(nextUri.Host, ct);
                         ushort? customPort = GetCustomPort(nextUri);
@@ -393,7 +498,8 @@ public sealed class CaptivePortalManager : IDisposable
                             nextUri.Host, portalIps.Length);
 
                         sawRedirect = true;
-                        currentUrl = nextUri.ToString();
+                        detectedLandingUrl = nextUri.ToString();
+                        currentUrl = detectedLandingUrl;
                         continue;
                     }
                     break;
@@ -410,31 +516,49 @@ public sealed class CaptivePortalManager : IDisposable
                         return PortalProbeOutcome.CleanInternet;
                     }
 
-                    if (sawRedirect)
-                    {
-                        await AllowReferencedPortalHostsAsync(body, currentUri, resolveHostAsync, ct);
-                    }
+                    await AllowReferencedPortalHostsAsync(body, currentUri, resolveHostAsync, ct);
 
-                    var htmlRedirect = TryExtractHtmlRedirectUrl(body, currentUri, allowCrossHostFormAction: true);
-                    if (htmlRedirect != null &&
-                        !IsHardBlockedHost(htmlRedirect.Host) &&
-                        !visited.Contains(htmlRedirect.ToString()))
+                    var navRedirect = TryExtractHtmlRedirectUrl(body, currentUri, allowCrossHostFormAction: false);
+                    var anyRedirect = navRedirect ?? TryExtractHtmlRedirectUrl(body, currentUri, allowCrossHostFormAction: true);
+                    if (anyRedirect != null &&
+                        !IsBlockedPortalDestination(anyRedirect.Host) &&
+                        !visited.Contains(anyRedirect.ToString()))
                     {
-                        var portalIps = await resolveHostAsync(htmlRedirect.Host, ct);
-                        ushort? customPort = GetCustomPort(htmlRedirect);
+                        var portalIps = await resolveHostAsync(anyRedirect.Host, ct);
+                        ushort? customPort = GetCustomPort(anyRedirect);
                         AddPortalPortRules(portalIps, allowHttps: true, extraPort: customPort);
 
                         _logger.LogInformation(
                             "Portal cautivo detectado vía HTML en {Host} ({Count} IPs habilitadas en 80/443).",
-                            htmlRedirect.Host, portalIps.Length);
+                            anyRedirect.Host, portalIps.Length);
 
                         sawRedirect = true;
-                        currentUrl = htmlRedirect.ToString();
+                        if (navRedirect != null)
+                        {
+                            detectedLandingUrl = navRedirect.ToString();
+                        }
+                        else if (detectedLandingUrl == null)
+                        {
+                            detectedLandingUrl = currentUri.ToString();
+                        }
+                        currentUrl = anyRedirect.ToString();
                         continue;
                     }
                 }
 
                 break;
+            }
+        }
+
+        if (sawRedirect && !string.IsNullOrWhiteSpace(detectedLandingUrl))
+        {
+            lock (_lock)
+            {
+                if (_active && !ct.IsCancellationRequested)
+                {
+                    _lastDetectedPortalUrl = detectedLandingUrl;
+                    _lastProbeOutcome = PortalProbeOutcome.DetectedPortalRedirect;
+                }
             }
         }
 
@@ -451,7 +575,7 @@ public sealed class CaptivePortalManager : IDisposable
         {
             if (ct.IsCancellationRequested) break;
             if (string.Equals(refHost, currentUri.Host, StringComparison.OrdinalIgnoreCase)) continue;
-            if (IsHardBlockedHost(refHost)) continue;
+            if (IsBlockedPortalDestination(refHost)) continue;
 
             bool allowedSubresource = SharePortalParentDomain(currentUri.Host, refHost) ||
                                       (_isHostAllowed?.Invoke(refHost) ?? false);
@@ -462,7 +586,7 @@ public sealed class CaptivePortalManager : IDisposable
         }
 
         // Si el formulario de login envía a otro dominio del ISP (ej. telecentro.net.ar -> telecentro.com.ar),
-        // abrir su host en 80/443 salvo que esté en bloqueo fijo.
+        // abrir su host en 80/443 salvo que esté en bloqueo fijo o lista de destinos no-portal.
         try
         {
             foreach (Match formMatch in FormActionRegex.Matches(html))
@@ -471,7 +595,7 @@ public sealed class CaptivePortalManager : IDisposable
                 if (TryResolveHttpUri(formMatch.Groups[1].Value, currentUri, out var formUri) && formUri != null)
                 {
                     if (string.Equals(formUri.Host, currentUri.Host, StringComparison.OrdinalIgnoreCase)) continue;
-                    if (IsHardBlockedHost(formUri.Host)) continue;
+                    if (IsBlockedPortalDestination(formUri.Host)) continue;
                     var formIps = await resolveHostAsync(formUri.Host, ct);
                     AddPortalPortRules(formIps, allowHttps: true, extraPort: GetCustomPort(formUri));
                 }
@@ -485,6 +609,13 @@ public sealed class CaptivePortalManager : IDisposable
 
     private bool IsHardBlockedHost(string host)
         => !string.IsNullOrWhiteSpace(host) && (_isHostHardBlocked?.Invoke(host) ?? false);
+
+    internal bool IsBlockedPortalDestination(string host)
+    {
+        if (string.IsNullOrWhiteSpace(host)) return true;
+        if (IsHardBlockedHost(host)) return true;
+        return DomainMatcher.MatchesAny(DisallowedPortalConsumerDomains, host);
+    }
 
     private static ushort? GetCustomPort(Uri uri)
     {

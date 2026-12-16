@@ -125,7 +125,7 @@ public static class Presets
     {
         "time.windows.com",       // sincronizacion de hora
         "ntp.org",                // hora (fallback), cubre pool.ntp.org etc.
-        "msftconnecttest.com",    // deteccion de conectividad de Windows (cubre www.msftconnecttest.com)
+        "msftconnecttest.com",    // deteccion de conectividad de Windows y /redirect (cubre www.msftconnecttest.com)
         "msftncsi.com",           // deteccion de conectividad (cubre www.msftncsi.com, dns.msftncsi.com)
         // --- Validacion de certificados (OCSP / CRL / AIA de las CAs mas usadas) ---
         // Acotados a sus subdominios PKI para no habilitar sitios/foros publicos de las CAs.
@@ -1146,6 +1146,7 @@ public static class Presets
         ("chat.sefaria.org", "Asistente de IA de Sefaria: excluido a propósito (Sefaria textos funciona sin esto)."),
         ("www.argentina.gob.ar", "Portada estatal con noticias y fotos de personas: excluida a propósito. Mi Argentina (trámites) entra por mi.argentina.gob.ar."),
         ("www.arca.gob.ar", "Portada de ARCA con banners: excluida a propósito. Entrá directo con Clave Fiscal (auth.afip.gob.ar)."),
+        ("telecentro.net.ar", "Portal Wi-Fi de Telecentro: si estás conectándote a WiFi Calle, usá la sección «Portal Cautivo» del menú izquierdo (sin contraseña)."),
         ("maps.google.com", "Google Maps: no está incluido."),
         ("maps.googleapis.com", "Mapas y Street View: no está incluido."),
         ("maps.gstatic.com", "Mapas: no está incluido."),

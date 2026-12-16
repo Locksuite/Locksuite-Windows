@@ -21,6 +21,11 @@ public class ConfigManagerTests : IDisposable
         {
             try { File.Delete(_tempConfigFile); } catch { }
         }
+        string backupTxt = _tempConfigFile + ".backup.txt";
+        if (File.Exists(backupTxt))
+        {
+            try { File.Delete(backupTxt); } catch { }
+        }
     }
 
     [Fact]
@@ -398,5 +403,17 @@ public class ConfigManagerTests : IDisposable
 
         Assert.Equal(new[] { false, true, true, false, false, false, false, true }, events);
         Assert.False(manager.SniInspectionEnabled);
+    }
+
+    [Fact]
+    public void SaveToDisk_AutomaticallyWritesTextBackupFile()
+    {
+        var manager = new ConfigManager(NullLogger<ConfigManager>.Instance, _tempConfigFile);
+        manager.AddDomain("auto-respaldo.com");
+
+        Assert.True(File.Exists(manager.BackupTextPath));
+        string backupContent = File.ReadAllText(manager.BackupTextPath);
+        Assert.Contains("auto-respaldo.com", backupContent);
+        Assert.Contains("www.google.com", backupContent);
     }
 }

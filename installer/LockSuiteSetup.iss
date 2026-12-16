@@ -7,7 +7,7 @@
 ; Luego compilar este script con ISCC.
 
 #define MyAppName "LockSuite Windows"
-#define MyAppVersion "0.6.5"
+#define MyAppVersion "0.6.6"
 #define MyAppPublisher "LockSuite Community"
 #define MyAppURL "https://github.com/Locksuite/Locksuite-Windows"
 #define MyAppExeName "LockSuite.UI.exe"
@@ -34,6 +34,8 @@ OutputBaseFilename=LockSuiteSetup-{#MyAppVersion}
 Compression=lzma2/ultra64
 SolidCompression=yes
 WizardStyle=modern
+SetupIconFile=..\src\LockSuite.UI\Assets\locksuite.ico
+UninstallDisplayIcon={app}\ui\{#MyAppExeName}
 CloseApplications=yes
 RestartApplications=no
 

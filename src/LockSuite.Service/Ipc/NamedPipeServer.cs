@@ -210,7 +210,7 @@ public sealed class NamedPipeServer : IDisposable
                 }
                 else
                 {
-                    response = ProcessRequest(request);
+                    response = await ProcessRequestAsync(request, idle.Token);
                 }
 
                 string responseJson = IpcResponse.Serialize(response);
@@ -307,6 +307,39 @@ public sealed class NamedPipeServer : IDisposable
         }
     }
 
+    internal async Task<IpcResponse> ProcessRequestAsync(IpcRequest request, CancellationToken ct)
+    {
+        if (string.Equals(request.Command, "StartCaptivePortal", StringComparison.Ordinal))
+        {
+            try
+            {
+                if (_captivePortal == null) return IpcResponse.Fail("Modo portal cautivo no disponible");
+                int minutes = int.TryParse(request.Payload, out int m) ? m : LockSuite.Service.CaptivePortal.CaptivePortalManager.DefaultMinutes;
+                int opened = _captivePortal.Start(minutes);
+                if (opened <= 0)
+                {
+                    return IpcResponse.Fail("No se encontró una red local (¿el equipo está conectado a la Wi-Fi?).");
+                }
+
+                await _captivePortal.WaitForInitialProbeAsync(TimeSpan.FromMilliseconds(3500), ct);
+                var result = new StartCaptivePortalResultDto
+                {
+                    OpenedCount = opened,
+                    PortalUrl = _captivePortal.LastDetectedPortalUrl,
+                    Outcome = _captivePortal.LastProbeOutcome.ToString()
+                };
+                return IpcResponse.Ok(JsonSerializer.Serialize(result));
+            }
+            catch (Exception ex)
+            {
+                _logger.LogError(ex, "Error al iniciar modo portal cautivo");
+                return IpcResponse.Fail($"Error interno: {ex.Message}");
+            }
+        }
+
+        return ProcessRequest(request);
+    }
+
     internal IpcResponse ProcessRequest(IpcRequest request)
     {
         try
@@ -338,7 +371,8 @@ public sealed class NamedPipeServer : IDisposable
                         SniInspectionEnabled = _configManager.SniInspectionEnabled,
                         SniAllowedConnections = _sniProxy?.AllowedConnections ?? 0,
                         SniBlockedConnections = _sniProxy?.BlockedConnections ?? 0,
-                        IsNrptApplied = _dnsConfigurator?.IsNrptApplied ?? false
+                        IsNrptApplied = _dnsConfigurator?.IsNrptApplied ?? false,
+                        CaptivePortalUrl = _captivePortal?.LastDetectedPortalUrl
                     };
                     return IpcResponse.Ok(JsonSerializer.Serialize(status));
 
@@ -511,16 +545,24 @@ public sealed class NamedPipeServer : IDisposable
                     return IpcResponse.Ok();
 
                 case "StartCaptivePortal":
-                    if (!RequireAuth(request)) return IpcResponse.Fail("No autorizado");
+                {
                     if (_captivePortal == null) return IpcResponse.Fail("Modo portal cautivo no disponible");
                     int minutes = int.TryParse(request.Payload, out int m) ? m : LockSuite.Service.CaptivePortal.CaptivePortalManager.DefaultMinutes;
                     int opened = _captivePortal.Start(minutes);
-                    return opened > 0
-                        ? IpcResponse.Ok(opened.ToString())
-                        : IpcResponse.Fail("No se encontró una red local (¿el equipo está conectado a la Wi-Fi?).");
+                    if (opened <= 0)
+                    {
+                        return IpcResponse.Fail("No se encontró una red local (¿el equipo está conectado a la Wi-Fi?).");
+                    }
+                    var result = new StartCaptivePortalResultDto
+                    {
+                        OpenedCount = opened,
+                        PortalUrl = _captivePortal.LastDetectedPortalUrl,
+                        Outcome = _captivePortal.LastProbeOutcome.ToString()
+                    };
+                    return IpcResponse.Ok(JsonSerializer.Serialize(result));
+                }
 
                 case "EndCaptivePortal":
-                    if (!RequireAuth(request)) return IpcResponse.Fail("No autorizado");
                     _captivePortal?.End();
                     return IpcResponse.Ok();
 

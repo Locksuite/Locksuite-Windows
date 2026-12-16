@@ -1,6 +1,7 @@
 using System;
 using System.IO;
 using System.Linq;
+using System.Text;
 using System.Text.Json;
 using LockSuite.Core;
 using Microsoft.Extensions.Logging;
@@ -31,6 +32,7 @@ namespace LockSuite.Service.Config;
 public sealed class ConfigManager
 {
     private readonly string _configPath;
+    private readonly string _backupTextPath;
     private readonly ILogger<ConfigManager> _logger;
     private readonly object _lock = new();
     private WhitelistConfig _currentConfig;
@@ -76,9 +78,17 @@ public sealed class ConfigManager
             _configPath = Path.Combine(baseDir, "whitelist.json");
         }
 
+        string cfgDir = Path.GetDirectoryName(_configPath) ?? "";
+        string cfgFileName = Path.GetFileName(_configPath);
+        _backupTextPath = string.Equals(cfgFileName, "whitelist.json", StringComparison.OrdinalIgnoreCase)
+            ? Path.Combine(cfgDir, "dominios-backup.txt")
+            : _configPath + ".backup.txt";
+
         _currentConfig = LoadOrCreateDefault();
         RebuildPatternSnapshot();
     }
+
+    public string BackupTextPath => _backupTextPath;
 
     public WhitelistConfig CurrentConfig
     {
@@ -425,5 +435,27 @@ public sealed class ConfigManager
         string json = config.ToJson();
         File.WriteAllText(tempFile, json);
         File.Move(tempFile, _configPath, overwrite: true);
+
+        SaveBackupTextBestEffort(config);
+    }
+
+    private void SaveBackupTextBestEffort(WhitelistConfig config)
+    {
+        try
+        {
+            string? backupDir = Path.GetDirectoryName(_backupTextPath);
+            if (!string.IsNullOrEmpty(backupDir) && !Directory.Exists(backupDir))
+            {
+                Directory.CreateDirectory(backupDir);
+            }
+            string tempBackup = _backupTextPath + ".tmp";
+            string text = DomainBackupText.Export(config);
+            File.WriteAllText(tempBackup, text, new UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
+            File.Move(tempBackup, _backupTextPath, overwrite: true);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "No se pudo actualizar el respaldo en texto en {Path}", _backupTextPath);
+        }
     }
 }

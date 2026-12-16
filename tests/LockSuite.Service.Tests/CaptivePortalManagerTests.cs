@@ -372,4 +372,83 @@ public class CaptivePortalManagerTests
     {
         Assert.Equal(expected, CaptivePortalManager.SharePortalParentDomain(portalHost, candidateHost));
     }
+
+    [Fact]
+    public async Task ProbePortalChainAsync_RedirectEndpoint_DetectsPortalUrlAndBlocksGoMicrosoftAndMsn()
+    {
+        var wfp = new MockWfpManager();
+        var dns = new DnsConfigurator(NullLogger<DnsConfigurator>.Instance);
+        var portalIp = IPAddress.Parse("200.115.195.22");
+        var goMsIp = IPAddress.Parse("13.107.42.14");
+        var msnIp = IPAddress.Parse("204.79.197.203");
+
+        using var manager = new CaptivePortalManager(
+            NullLogger<CaptivePortalManager>.Instance,
+            wfp,
+            dns,
+            isDnsListening: () => false,
+            localAddressProvider: () => new[] { IPAddress.Parse("10.0.0.1") },
+            isHostHardBlocked: host => host == "www.google.com");
+
+        manager.Start(5);
+
+        // 1) Cuando ya hay internet, msftconnecttest.com/redirect redirige a go.microsoft.com -> NO se abre ni go.microsoft.com ni msn.com
+        var cleanHandler = new StubHttpHandler(_ =>
+        {
+            var r = new HttpResponseMessage(HttpStatusCode.Found);
+            r.Headers.Location = new Uri("https://go.microsoft.com/fwlink/?LinkID=219472");
+            return r;
+        });
+
+        using (var cleanHttp = new HttpClient(cleanHandler))
+        {
+            var outcome = await manager.ProbePortalChainAsync(
+                cleanHttp,
+                "http://www.msftconnecttest.com/redirect",
+                (host, _) => Task.FromResult(host switch
+                {
+                    "go.microsoft.com" => new[] { goMsIp },
+                    "www.msn.com" => new[] { msnIp },
+                    _ => Array.Empty<IPAddress>()
+                }),
+                CancellationToken.None);
+
+            Assert.Equal(CaptivePortalManager.PortalProbeOutcome.NoRedirect, outcome);
+            Assert.Null(manager.LastDetectedPortalUrl);
+            Assert.DoesNotContain(wfp.AllowedIpPorts, x => x.Ip.Equals(goMsIp));
+            Assert.DoesNotContain(wfp.AllowedIpPorts, x => x.Ip.Equals(msnIp));
+        }
+
+        // 2) En Telecentro WiFi Calle, msftconnecttest.com/redirect redirige al portal real -> se guarda LastDetectedPortalUrl y se abre 80/443
+        var portalHandler = new StubHttpHandler(req =>
+        {
+            if (req.RequestUri!.Host == "www.msftconnecttest.com")
+            {
+                var r = new HttpResponseMessage(HttpStatusCode.Found);
+                r.Headers.Location = new Uri("https://accesowifi.telecentro.net.ar/login");
+                return r;
+            }
+            return new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StringContent("<html><body>Portal</body></html>", Encoding.UTF8, "text/html")
+            };
+        });
+
+        using (var portalHttp = new HttpClient(portalHandler))
+        {
+            var outcome = await manager.ProbePortalChainAsync(
+                portalHttp,
+                "http://www.msftconnecttest.com/redirect",
+                (host, _) => Task.FromResult(host == "accesowifi.telecentro.net.ar" ? new[] { portalIp } : Array.Empty<IPAddress>()),
+                CancellationToken.None);
+
+            Assert.Equal(CaptivePortalManager.PortalProbeOutcome.DetectedPortalRedirect, outcome);
+            Assert.Equal("https://accesowifi.telecentro.net.ar/login", manager.LastDetectedPortalUrl);
+            Assert.Contains((portalIp, (ushort)80, WfpConstants.IPPROTO_TCP), wfp.AllowedIpPorts);
+            Assert.Contains((portalIp, (ushort)443, WfpConstants.IPPROTO_TCP), wfp.AllowedIpPorts);
+        }
+
+        manager.End();
+        Assert.Null(manager.LastDetectedPortalUrl);
+    }
 }

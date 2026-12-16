@@ -104,6 +104,21 @@ public sealed class ServiceStatusDto
 
     [JsonPropertyName("isNrptApplied")]
     public bool IsNrptApplied { get; set; }
+
+    [JsonPropertyName("captivePortalUrl")]
+    public string? CaptivePortalUrl { get; set; }
+}
+
+public sealed class StartCaptivePortalResultDto
+{
+    [JsonPropertyName("openedCount")]
+    public int OpenedCount { get; set; }
+
+    [JsonPropertyName("portalUrl")]
+    public string? PortalUrl { get; set; }
+
+    [JsonPropertyName("outcome")]
+    public string? Outcome { get; set; }
 }
 
 public sealed class AuthRequestDto

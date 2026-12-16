@@ -1,10 +1,13 @@
 using System;
 using System.ComponentModel;
 using System.Diagnostics;
+using System.IO;
 using System.Linq;
+using System.Text;
 using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Media;
 using LockSuite.Core;
 using LockSuite.UI.ViewModels;
 using LockSuite.UI.Views;
@@ -13,6 +16,9 @@ namespace LockSuite.UI;
 
 public partial class MainWindow : Window
 {
+    private const string DefaultCaptivePortalUrl = "http://www.msftconnecttest.com/redirect";
+    private static readonly SolidColorBrush GearActiveBrush = new((Color)ColorConverter.ConvertFromString("#D3E3FD"));
+
     private MainViewModel ViewModel => (MainViewModel)DataContext;
     private TrayIconHelper? _trayIcon;
     private bool _trialHandling;
@@ -35,6 +41,7 @@ public partial class MainWindow : Window
         _wasDnsDown = ViewModel.IsDnsDown;
         ViewModel.TrialAwaitingDecision += OnTrialAwaiting;
         ViewModel.PropertyChanged += OnViewModelPropertyChanged;
+        ShowUserSection("Inicio");
     }
 
     protected override void OnClosed(EventArgs e)
@@ -82,39 +89,140 @@ public partial class MainWindow : Window
         {
             _trayIcon?.UpdateStatusTooltip($"LockSuite — {ViewModel.StatusMessage}");
         }
+        else if (e.PropertyName == nameof(MainViewModel.IsAuthenticated))
+        {
+            if (!ViewModel.IsAuthenticated && ViewAdmin.Visibility == Visibility.Visible)
+            {
+                ShowUserSection("Inicio");
+            }
+        }
+    }
+
+    // ----------------- Navegación usuario vs configuración de admin -----------------
+
+    private void ShowUserSection(string tag)
+    {
+        ViewInicio.Visibility = tag == "Inicio" ? Visibility.Visible : Visibility.Collapsed;
+        ViewPortalCautivo.Visibility = tag == "PortalCautivo" ? Visibility.Visible : Visibility.Collapsed;
+        ViewAyuda.Visibility = tag == "Ayuda" ? Visibility.Visible : Visibility.Collapsed;
+        ViewAdmin.Visibility = Visibility.Collapsed;
+
+        NavInicio.IsChecked = tag == "Inicio";
+        NavPortalCautivo.IsChecked = tag == "PortalCautivo";
+        NavAyuda.IsChecked = tag == "Ayuda";
+        BtnConfigGear.Background = Brushes.Transparent;
+        ViewModel.ActiveTab = tag;
+    }
+
+    private void ShowAdminSection()
+    {
+        ViewInicio.Visibility = Visibility.Collapsed;
+        ViewPortalCautivo.Visibility = Visibility.Collapsed;
+        ViewAyuda.Visibility = Visibility.Collapsed;
+        ViewAdmin.Visibility = Visibility.Visible;
+
+        NavInicio.IsChecked = false;
+        NavPortalCautivo.IsChecked = false;
+        NavAyuda.IsChecked = false;
+        BtnConfigGear.Background = GearActiveBrush;
+        ViewModel.ActiveTab = "Admin";
     }
 
     private void NavButton_Click(object sender, RoutedEventArgs e)
     {
         if (sender is RadioButton btn && btn.Tag is string tag)
         {
-            ViewEstado.Visibility = tag == "Estado" ? Visibility.Visible : Visibility.Collapsed;
-            ViewListaBlanca.Visibility = tag == "ListaBlanca" ? Visibility.Visible : Visibility.Collapsed;
-            ViewRecientes.Visibility = tag == "Recientes" ? Visibility.Visible : Visibility.Collapsed;
-            ViewConfig.Visibility = tag == "Configuracion" ? Visibility.Visible : Visibility.Collapsed;
-            ViewAyuda.Visibility = tag == "Ayuda" ? Visibility.Visible : Visibility.Collapsed;
+            ShowUserSection(tag);
+        }
+    }
+
+    private async void BtnOpenSettings_Click(object sender, RoutedEventArgs e)
+    {
+        if (!ViewModel.IsConnected)
+        {
+            await ViewModel.RefreshDataAsync();
+        }
+
+        if (!ViewModel.IsConnected)
+        {
+            MessageBox.Show(this,
+                ViewModel.DisconnectedBannerText,
+                "Sin conexión con el servicio",
+                MessageBoxButton.OK,
+                MessageBoxImage.Warning);
+            return;
+        }
+
+        using (ViewModel.PauseRefresh())
+        {
+            if (!await EnsureAuthenticatedAsync())
+            {
+                return;
+            }
+        }
+
+        ShowAdminSection();
+    }
+
+    private async void BtnLockAdmin_Click(object sender, RoutedEventArgs e)
+    {
+        await ViewModel.LockTutorAsync();
+        ShowUserSection("Inicio");
+    }
+
+    private void AdminTab_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is RadioButton btn && btn.Tag is string tag)
+        {
+            AdminViewLista.Visibility = tag == "Lista" ? Visibility.Visible : Visibility.Collapsed;
+            AdminViewRecientes.Visibility = tag == "Recientes" ? Visibility.Visible : Visibility.Collapsed;
+            AdminViewRespaldo.Visibility = tag == "Respaldo" ? Visibility.Visible : Visibility.Collapsed;
+            AdminViewSistema.Visibility = tag == "Sistema" ? Visibility.Visible : Visibility.Collapsed;
         }
     }
 
     private async void BtnRefresh_Click(object sender, RoutedEventArgs e)
     {
         await ViewModel.RefreshDataAsync();
+        await ViewModel.ReloadConfigAsync();
     }
 
-    private async void BtnAuthTutor_Click(object sender, RoutedEventArgs e)
+    private void BtnClearUserSearch_Click(object sender, RoutedEventArgs e)
     {
-        if (ViewModel.IsAuthenticated)
-        {
-            await ViewModel.LockTutorAsync();
-            MessageBox.Show(this, "Sesión de tutor bloqueada. Los cambios quedan restringidos.", "Sesión Cerrada", MessageBoxButton.OK, MessageBoxImage.Information);
-            return;
-        }
+        ViewModel.UserSearchQuery = string.Empty;
+    }
 
-        using (ViewModel.PauseRefresh())
+    private void BtnAppOpen_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is not Button btn || btn.Tag is not string url) return;
+        OpenWebUrl(url, allowHttp: false);
+    }
+
+    private void BtnServiceOpen_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is not Button btn || btn.Tag is not string url) return;
+        OpenWebUrl(url, allowHttp: false);
+    }
+
+    private void OpenWebUrl(string url, bool allowHttp)
+    {
+        if (!Uri.TryCreate(url, UriKind.Absolute, out var uri)) return;
+        bool schemeOk = uri.Scheme == Uri.UriSchemeHttps || (allowHttp && uri.Scheme == Uri.UriSchemeHttp);
+        if (!schemeOk) return;
+        if (ViewModel.IsHardBlocked(uri.Host) || Presets.IsKosherBlocked(uri.Host)) return;
+
+        try
         {
-            await EnsureAuthenticatedAsync();
+            Process.Start(new ProcessStartInfo(uri.AbsoluteUri) { UseShellExecute = true });
+        }
+        catch (Exception ex)
+        {
+            MessageBox.Show(this, $"No se pudo abrir el navegador: {ex.Message}\n\nDirección: {uri.AbsoluteUri}",
+                "Abrir página", MessageBoxButton.OK, MessageBoxImage.Warning);
         }
     }
+
+    // ----------------- Autenticación de administrador -----------------
 
     private async Task<bool> EnsureAuthenticatedAsync()
     {
@@ -168,17 +276,22 @@ public partial class MainWindow : Window
         if (sessionExpired)
         {
             MessageBox.Show(this,
-                error ?? "La sesión del tutor expiró. Volvé a autenticarte para aplicar cambios.",
+                error ?? "La sesión del administrador expiró. Volvé a autenticarte para aplicar cambios.",
                 "Sesión Expirada", MessageBoxButton.OK, MessageBoxImage.Warning);
             using (ViewModel.PauseRefresh())
             {
-                await EnsureAuthenticatedAsync();
+                if (!await EnsureAuthenticatedAsync())
+                {
+                    ShowUserSection("Inicio");
+                }
             }
             return;
         }
 
         MessageBox.Show(this, error ?? fallbackMessage, "Error", MessageBoxButton.OK, MessageBoxImage.Error);
     }
+
+    // ----------------- Gestión de paquetes y dominios (Admin) -----------------
 
     private async void ChkPackToggle_Click(object sender, RoutedEventArgs e)
     {
@@ -190,12 +303,11 @@ public partial class MainWindow : Window
             {
                 if (!await EnsureAuthenticatedAsync())
                 {
-                    chk.IsChecked = !desired; // Revertir check
+                    chk.IsChecked = !desired;
                     pack.Enabled = !desired;
                     return;
                 }
 
-                // Desactivar un paquete de bloqueo (p. ej. el del buscador de Google y Gemini) pide confirmación.
                 if (pack.Blocks && !desired)
                 {
                     var confirm = MessageBox.Show(this,
@@ -220,8 +332,6 @@ public partial class MainWindow : Window
         }
     }
 
-    // ----------------- Servicios con un clic ("Permitir Gmail", etc.) -----------------
-
     private async void BtnServiceToggle_Click(object sender, RoutedEventArgs e)
     {
         if (sender is not Button btn || btn.DataContext is not PackViewModel pack) return;
@@ -232,7 +342,7 @@ public partial class MainWindow : Window
         }
 
         bool previous = pack.Enabled;
-        pack.Enabled = !previous;   // TogglePackDetailedAsync envía el estado nuevo
+        pack.Enabled = !previous;
 
         var (ok, expired, err) = await ViewModel.TogglePackDetailedAsync(pack);
         if (!ok)
@@ -246,59 +356,45 @@ public partial class MainWindow : Window
         if (pack.Enabled)
         {
             MessageBox.Show(this,
-                $"{pack.Title} quedó permitido.\n\nSi el navegador ya tenía la página abierta, recargala (F5). " +
-                "El buscador de Google y Gemini siguen bloqueados.",
+                $"{pack.Title} quedó permitido y ya aparece en la pantalla de inicio del usuario.\n\nSi el navegador ya tenía la página abierta, recargala (F5).",
                 "Servicio permitido", MessageBoxButton.OK, MessageBoxImage.Information);
         }
         else
         {
             MessageBox.Show(this,
-                $"{pack.Title} quedó bloqueado.\n\nLo que ya estaba abierto puede seguir funcionando unos minutos " +
-                "(hasta que venzan la caché de DNS y la autorización temporal).",
+                $"{pack.Title} quedó bloqueado.\n\nLo que ya estaba abierto puede seguir funcionando unos minutos hasta que venzan la caché DNS y la autorización temporal.",
                 "Servicio bloqueado", MessageBoxButton.OK, MessageBoxImage.Information);
         }
     }
 
-    private void BtnServiceOpen_Click(object sender, RoutedEventArgs e)
-    {
-        if (sender is not Button btn || btn.Tag is not string url) return;
-
-        // Solo direcciones https del catálogo de servicios.
-        if (!Uri.TryCreate(url, UriKind.Absolute, out var uri) || uri.Scheme != Uri.UriSchemeHttps) return;
-
-        try
-        {
-            Process.Start(new ProcessStartInfo(uri.AbsoluteUri) { UseShellExecute = true });
-        }
-        catch (Exception ex)
-        {
-            MessageBox.Show(this, $"No se pudo abrir el navegador: {ex.Message}\n\nDirección: {uri.AbsoluteUri}",
-                "Abrir servicio", MessageBoxButton.OK, MessageBoxImage.Warning);
-        }
-    }
-
     private async void BtnAddDomain_Click(object sender, RoutedEventArgs e)
+        => await OpenAddOrBlockDomainDialogAsync(defaultBlock: false);
+
+    private async void BtnBlockDomain_Click(object sender, RoutedEventArgs e)
+        => await OpenAddOrBlockDomainDialogAsync(defaultBlock: true);
+
+    private async Task OpenAddOrBlockDomainDialogAsync(bool defaultBlock)
     {
         string domain;
         string? selectedPack;
+        bool isBlock;
 
         using (ViewModel.PauseRefresh())
         {
             if (!await EnsureAuthenticatedAsync()) return;
 
-            // Solo paquetes del tutor: los de fábrica se manejan con sus botones y los de bloqueo no reciben permisos.
             var existingPacks = ViewModel.CustomPackNames();
-            var dlg = new AddDomainDialog(existingPacks) { Owner = this };
+            var dlg = new AddDomainDialog(existingPacks, defaultBlock: defaultBlock) { Owner = this };
 
             if (dlg.ShowDialog() != true) return;
 
-            // Aviso si el patrón abarca el buscador de Google o Gemini (p. ej. "google.com").
-            if (Presets.CoversKosherBlockedSites(dlg.Domain))
+            isBlock = dlg.IsBlockDomain;
+            if (!isBlock && Presets.CoversKosherBlockedSites(dlg.Domain))
             {
                 var confirm = MessageBox.Show(this,
                     $"«{dlg.Domain}» abarca el buscador de Google y/o Gemini.\n\n" +
                     "Esas partes van a seguir bloqueadas por el «Bloqueo fijo» mientras esté activo, pero se habilitarían muchos otros servicios de Google (Play, Noticias, Mapas, etc.).\n\n" +
-                    "Para Gmail, Chat, Drive y Fotos conviene usar sus botones en «Lista Blanca». ¿Agregar igual?",
+                    "Para Gmail, Chat, Drive y Fotos conviene usar sus tarjetas en Configuración. ¿Agregar igual?",
                     "Dominio muy amplio", MessageBoxButton.YesNo, MessageBoxImage.Warning);
                 if (confirm != MessageBoxResult.Yes) return;
             }
@@ -307,14 +403,29 @@ public partial class MainWindow : Window
             selectedPack = dlg.SelectedPack;
         }
 
-        var (ok, expired, err) = await ViewModel.AddDomainDetailedAsync(domain, selectedPack);
-        if (ok)
+        if (isBlock)
         {
-            MessageBox.Show(this, $"Dominio '{domain}' agregado a la lista blanca.", "Dominio Agregado", MessageBoxButton.OK, MessageBoxImage.Information);
+            var (ok, expired, err) = await ViewModel.AddCustomBlockedDomainDetailedAsync(domain);
+            if (ok)
+            {
+                MessageBox.Show(this, $"El dominio '{domain}' fue agregado a «{DomainBackupText.CustomBlockedPackName}».", "Dominio Prohibido", MessageBoxButton.OK, MessageBoxImage.Information);
+            }
+            else
+            {
+                await HandleMutationFailureAsync(expired, err, "No se pudo bloquear el dominio.");
+            }
         }
         else
         {
-            await HandleMutationFailureAsync(expired, err, "No se pudo agregar el dominio.");
+            var (ok, expired, err) = await ViewModel.AddDomainDetailedAsync(domain, selectedPack);
+            if (ok)
+            {
+                MessageBox.Show(this, $"Dominio '{domain}' agregado a la lista blanca.", "Dominio Permitido", MessageBoxButton.OK, MessageBoxImage.Information);
+            }
+            else
+            {
+                await HandleMutationFailureAsync(expired, err, "No se pudo agregar el dominio.");
+            }
         }
     }
 
@@ -331,7 +442,7 @@ public partial class MainWindow : Window
                     p.Domains.Any(d => string.Equals(DomainMatcher.Normalize(d), normalizedTarget, StringComparison.OrdinalIgnoreCase)));
                 string question = inBlockPack
                     ? $"«{domain}» está en un paquete de bloqueo. Si lo quitás, deja de estar bloqueado cuando algún paquete lo permita.\n\n¿Quitarlo del bloqueo?"
-                    : $"¿Seguro que desea eliminar '{domain}' de la lista blanca?\n\n(Se quita de todos los paquetes donde aparece. Se puede volver a agregar con «+ Agregar Dominio».)";
+                    : $"¿Seguro que desea eliminar '{domain}' de la lista blanca?\n\n(Se quita de todos los paquetes donde aparece. Se puede volver a agregar con «+ Permitir Dominio».)";
                 var result = MessageBox.Show(this, question, "Confirmar Eliminación", MessageBoxButton.YesNo,
                     inBlockPack ? MessageBoxImage.Warning : MessageBoxImage.Question);
                 if (result != MessageBoxResult.Yes) return;
@@ -349,12 +460,11 @@ public partial class MainWindow : Window
     {
         if (sender is Button btn && btn.Tag is string domain)
         {
-            // Lo que está en un bloqueo fijo (buscador de Google, Gemini) no se habilita agregándolo a la lista.
             if (ViewModel.IsHardBlocked(domain))
             {
                 MessageBox.Show(this,
                     $"«{domain}» está bloqueado a propósito por un paquete de bloqueo (por ejemplo, «Bloqueo fijo: buscador de Google y Gemini»).\n\n" +
-                    "Agregarlo a la lista blanca no lo habilitaría. Si de verdad hace falta, primero hay que desactivar ese bloqueo en «Lista Blanca».",
+                    "Agregarlo a la lista blanca no lo habilitaría.",
                     "Bloqueo fijo", MessageBoxButton.OK, MessageBoxImage.Information);
                 return;
             }
@@ -393,6 +503,119 @@ public partial class MainWindow : Window
             await HandleMutationFailureAsync(expired, err, "No se pudo vaciar el historial.");
         }
     }
+
+    // ----------------- Exportar e Importar copia de seguridad (.txt) -----------------
+
+    private async void BtnExportBackup_Click(object sender, RoutedEventArgs e)
+    {
+        using (ViewModel.PauseRefresh())
+        {
+            if (!await EnsureAuthenticatedAsync()) return;
+
+            var dlg = new Microsoft.Win32.SaveFileDialog
+            {
+                Title = "Exportar copia de seguridad de dominios",
+                Filter = "Archivo de texto (*.txt)|*.txt|Todos los archivos (*.*)|*.*",
+                FileName = $"LockSuite-dominios-{DateTime.Now:yyyy-MM-dd}.txt",
+                DefaultExt = ".txt"
+            };
+
+            if (dlg.ShowDialog(this) != true) return;
+
+            try
+            {
+                string content = await ViewModel.ExportDomainsBackupAsync();
+                File.WriteAllText(dlg.FileName, content, new UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
+                MessageBox.Show(this,
+                    $"Copia de seguridad exportada correctamente en:\n{dlg.FileName}",
+                    "Exportación completada", MessageBoxButton.OK, MessageBoxImage.Information);
+            }
+            catch (Exception ex)
+            {
+                MessageBox.Show(this, $"No se pudo guardar el archivo: {ex.Message}", "Error al exportar", MessageBoxButton.OK, MessageBoxImage.Error);
+            }
+        }
+    }
+
+    private async void BtnImportBackup_Click(object sender, RoutedEventArgs e)
+    {
+        string fileContent;
+        bool replaceCustom = false;
+
+        using (ViewModel.PauseRefresh())
+        {
+            if (!await EnsureAuthenticatedAsync()) return;
+
+            var dlg = new Microsoft.Win32.OpenFileDialog
+            {
+                Title = "Importar archivo de dominios (.txt)",
+                Filter = "Archivo de texto (*.txt)|*.txt|Todos los archivos (*.*)|*.*"
+            };
+
+            if (dlg.ShowDialog(this) != true) return;
+
+            try
+            {
+                fileContent = File.ReadAllText(dlg.FileName);
+            }
+            catch (Exception ex)
+            {
+                MessageBox.Show(this, $"No se pudo leer el archivo: {ex.Message}", "Error al leer", MessageBoxButton.OK, MessageBoxImage.Error);
+                return;
+            }
+
+            var preview = DomainBackupText.Import(fileContent);
+            if (!preview.Success)
+            {
+                MessageBox.Show(this, preview.ErrorMessage ?? "El archivo no contiene dominios válidos.", "Archivo inválido", MessageBoxButton.OK, MessageBoxImage.Warning);
+                return;
+            }
+
+            if (preview.IsFullBackup)
+            {
+                var confirm = MessageBox.Show(this,
+                    $"Se detectó una copia de seguridad completa de LockSuite:\n\n" +
+                    $"• Paquetes activos: {preview.EnabledPacksCount}\n" +
+                    $"• Patrones permitidos activos: {preview.AppliedAllowPatternsCount}\n" +
+                    $"• Patrones prohibidos activos: {preview.AppliedBlockPatternsCount}\n" +
+                    (preview.InvalidPatterns.Count > 0 ? $"• Líneas inválidas ignoradas: {preview.InvalidPatterns.Count}\n" : "") +
+                    "\n¿Aplicar esta configuración ahora?",
+                    "Confirmar importación", MessageBoxButton.YesNo, MessageBoxImage.Question);
+                if (confirm != MessageBoxResult.Yes) return;
+            }
+            else
+            {
+                var mode = MessageBox.Show(this,
+                    "Se detectó una lista simple de dominios.\n\n" +
+                    "• SÍ = Combinar con los dominios personalizados actuales.\n" +
+                    "• NO = Reemplazar los dominios personalizados actuales con los del archivo.\n" +
+                    "• Cancelar = No hacer cambios.",
+                    "Modo de importación", MessageBoxButton.YesNoCancel, MessageBoxImage.Question);
+                if (mode == MessageBoxResult.Cancel) return;
+                replaceCustom = (mode == MessageBoxResult.No);
+            }
+        }
+
+        var (ok, expired, result, err) = await ViewModel.ImportDomainsBackupAsync(fileContent, replaceCustom);
+        if (ok && result != null)
+        {
+            string extra = result.InvalidPatterns.Count > 0
+                ? $"\n\nPatrones inválidos omitidos ({result.InvalidPatterns.Count}): {string.Join(", ", result.InvalidPatterns.Take(5))}"
+                : "";
+            MessageBox.Show(this,
+                $"Dominios importados y aplicados correctamente.\n\n" +
+                $"• Paquetes permitidos activos: {result.EnabledPacksCount}\n" +
+                $"• Patrones permitidos: {result.AppliedAllowPatternsCount}\n" +
+                $"• Patrones prohibidos: {result.AppliedBlockPatternsCount}{extra}",
+                "Importación exitosa", MessageBoxButton.OK, MessageBoxImage.Information);
+        }
+        else
+        {
+            await HandleMutationFailureAsync(expired, err, "No se pudo importar el archivo de dominios.");
+        }
+    }
+
+    // ----------------- Configuración del sistema y contraseña -----------------
 
     private async void BtnChangePassword_Click(object sender, RoutedEventArgs e)
     {
@@ -519,49 +742,36 @@ public partial class MainWindow : Window
         }
     }
 
-    // ----------------- Wi-Fi de hotel / portal cautivo -----------------
+    // ----------------- Wi-Fi pública / portal cautivo (Usuario, sin contraseña) -----------------
 
-    private async void BtnCaptivePortal_Click(object sender, RoutedEventArgs e)
+    private async void BtnUserCaptivePortalStart_Click(object sender, RoutedEventArgs e)
     {
-        using (ViewModel.PauseRefresh())
-        {
-            if (!await EnsureAuthenticatedAsync()) return;
-
-            var confirm = MessageBox.Show(this,
-                "Se abrirá una ventana de 5 minutos para que puedas entrar a la página de la red Wi-Fi (la de aceptar términos o iniciar sesión).\n\n" +
-                "Durante esa ventana se abre solo la red local y el portal cautivo, no internet: los sitios bloqueados siguen bloqueados. Al terminar, el filtro vuelve solo.\n\n¿Continuar?",
-                "Modo portal cautivo", MessageBoxButton.YesNo, MessageBoxImage.Question);
-            if (confirm != MessageBoxResult.Yes) return;
-        }
-
-        var (ok, expired, err) = await ViewModel.StartCaptivePortalDetailedAsync(5);
+        var (ok, portalUrl, err) = await ViewModel.StartCaptivePortalForUserAsync(5);
         if (ok)
         {
-            MessageBox.Show(this,
-                "Listo. Abrí el navegador: debería aparecer la página de la red Wi-Fi. Si no aparece sola, entrá a cualquier dirección y la red te va a redirigir.",
-                "Modo portal cautivo activo", MessageBoxButton.OK, MessageBoxImage.Information);
-        }
-        else if (expired)
-        {
-            await HandleMutationFailureAsync(expired, err, "No se pudo abrir el modo portal cautivo.");
+            string urlToOpen = !string.IsNullOrWhiteSpace(portalUrl) ? portalUrl! : DefaultCaptivePortalUrl;
+            OpenWebUrl(urlToOpen, allowHttp: true);
         }
         else
         {
-            MessageBox.Show(this, err ?? "No se pudo abrir el modo portal cautivo.", "Error", MessageBoxButton.OK, MessageBoxImage.Warning);
+            MessageBox.Show(this, err ?? "No se pudo abrir el modo portal cautivo.", "Portal Cautivo", MessageBoxButton.OK, MessageBoxImage.Warning);
         }
+    }
+
+    private void BtnUserCaptivePortalOpen_Click(object sender, RoutedEventArgs e)
+    {
+        string urlToOpen = !string.IsNullOrWhiteSpace(ViewModel.CaptivePortalUrl)
+            ? ViewModel.CaptivePortalUrl!
+            : DefaultCaptivePortalUrl;
+        OpenWebUrl(urlToOpen, allowHttp: true);
     }
 
     private async void BtnCaptivePortalEnd_Click(object sender, RoutedEventArgs e)
     {
-        using (ViewModel.PauseRefresh())
-        {
-            if (!await EnsureAuthenticatedAsync()) return;
-        }
-
-        var (ok, expired, err) = await ViewModel.EndCaptivePortalDetailedAsync();
+        var (ok, err) = await ViewModel.EndCaptivePortalForUserAsync();
         if (!ok)
         {
-            await HandleMutationFailureAsync(expired, err, "No se pudo cerrar el modo portal cautivo.");
+            MessageBox.Show(this, err ?? "No se pudo cerrar el modo portal cautivo.", "Error", MessageBoxButton.OK, MessageBoxImage.Warning);
         }
     }
 
@@ -574,7 +784,6 @@ public partial class MainWindow : Window
             "Elegí si conservar LockSuite de forma permanente o quitarlo.",
             isWarning: true);
 
-        // La prueba venció: mostrar el diálogo (en el hilo de UI).
         _ = Dispatcher.InvokeAsync(ShowTrialDialogAsync);
     }
 
@@ -596,7 +805,6 @@ public partial class MainWindow : Window
                 {
                     await DoTrialRemoveAsync();
                 }
-                // Si cerró el diálogo sin decidir, el banner en "Estado" queda disponible para decidir luego.
             }
         }
         finally
@@ -634,7 +842,6 @@ public partial class MainWindow : Window
             string? token = null;
             if (ViewModel.TrialRequireTutorToRemove)
             {
-                // La prueba se configuró para exigir la contraseña del tutor al quitar.
                 if (!await EnsureAuthenticatedAsync()) return;
                 token = ViewModel.SessionToken;
             }

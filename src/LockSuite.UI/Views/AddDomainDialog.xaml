@@ -1,46 +1,60 @@
 <Window x:Class="LockSuite.UI.Views.AddDomainDialog"
         xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-        Title="Agregar Dominio a Lista Blanca — LockSuite" 
-        Height="280" Width="440"
+        Title="Gestionar Dominio — LockSuite"
+        Icon="pack://application:,,,/LockSuite.UI;component/Assets/locksuite.ico"
+        Height="340" Width="460"
         WindowStartupLocation="CenterOwner"
         ResizeMode="NoResize"
-        Background="#F3F3F3"
+        Background="#F8FAFD"
         FontFamily="Segoe UI">
-    <Grid Margin="20">
-        <Grid.RowDefinitions>
-            <RowDefinition Height="Auto"/>
-            <RowDefinition Height="Auto"/>
-            <RowDefinition Height="Auto"/>
-            <RowDefinition Height="Auto"/>
-            <RowDefinition Height="*"/>
-            <RowDefinition Height="Auto"/>
-        </Grid.RowDefinitions>
+    <Border Background="White" Margin="16" CornerRadius="16" BorderBrush="#DDE3EA" BorderThickness="1" Padding="22">
+        <Grid>
+            <Grid.RowDefinitions>
+                <RowDefinition Height="Auto"/>
+                <RowDefinition Height="Auto"/>
+                <RowDefinition Height="Auto"/>
+                <RowDefinition Height="Auto"/>
+                <RowDefinition Height="Auto"/>
+                <RowDefinition Height="*"/>
+                <RowDefinition Height="Auto"/>
+            </Grid.RowDefinitions>
 
-        <TextBlock Grid.Row="0" Text="Agregar Dominio a la Lista Blanca" 
-                   FontSize="16" FontWeight="SemiBold" Foreground="#111827"/>
-        
-        <TextBlock Grid.Row="1" Text="Escriba el dominio a permitir (ej. ejemplo.com o *.ejemplo.com)"
-                   FontSize="12" Foreground="#6B7280" Margin="0,4,0,12" TextWrapping="Wrap"/>
+            <TextBlock x:Name="TxtHeader" Grid.Row="0" Text="Agregar dominio a la lista blanca"
+                       FontSize="16" FontWeight="SemiBold" Foreground="#1F1F1F"/>
 
-        <TextBlock Grid.Row="2" Text="Dominio:" FontWeight="Medium" Margin="0,0,0,4"/>
-        <TextBox x:Name="TxtDomain" Grid.Row="3" Height="30" Padding="6,2"
-                 VerticalContentAlignment="Center" FontSize="13" Margin="0,0,0,10"/>
+            <TextBlock Grid.Row="1" Text="Escribí el dominio (ej. ejemplo.com, =exacto.com o *.ejemplo.com)"
+                       FontSize="12.5" Foreground="#5F6368" Margin="0,4,0,12" TextWrapping="Wrap"/>
 
-        <StackPanel Grid.Row="4">
-            <TextBlock Text="Paquete de destino:" FontWeight="Medium" Margin="0,0,0,4"/>
-            <ComboBox x:Name="CmbPacks" Height="30" VerticalContentAlignment="Center"
-                      FontSize="13" IsEditable="True"/>
-        </StackPanel>
+            <StackPanel Grid.Row="2" Orientation="Horizontal" Margin="0,0,0,12">
+                <RadioButton x:Name="OptAllow" Content="Permitir dominio" GroupName="ActionMode"
+                             IsChecked="True" FontSize="13" FontWeight="SemiBold" Foreground="#137333"
+                             Margin="0,0,18,0" Checked="ActionMode_Changed"/>
+                <RadioButton x:Name="OptBlock" Content="Prohibir dominio (bloqueo)" GroupName="ActionMode"
+                             FontSize="13" FontWeight="SemiBold" Foreground="#C5221F"
+                             Checked="ActionMode_Changed"/>
+            </StackPanel>
 
-        <StackPanel Grid.Row="5" Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,15,0,0">
-            <Button Content="Cancelar" Width="90" Height="30" Margin="0,0,10,0"
-                    IsCancel="True" Background="#E5E7EB" BorderThickness="0"
-                    Cursor="Hand" Click="BtnCancel_Click"/>
-            <Button Content="Agregar" Width="100" Height="30"
-                    IsDefault="True" Background="#10B981" Foreground="White" 
-                    FontWeight="SemiBold" BorderThickness="0"
-                    Cursor="Hand" Click="BtnOk_Click"/>
-        </StackPanel>
-    </Grid>
+            <TextBlock Grid.Row="3" Text="Dominio:" FontWeight="SemiBold" FontSize="12.5" Foreground="#444746" Margin="0,0,0,4"/>
+            <Border Grid.Row="4" Background="#F0F4F9" BorderBrush="#DDE3EA" BorderThickness="1" CornerRadius="10" Height="36" Margin="0,0,0,12">
+                <TextBox x:Name="TxtDomain" Padding="10,2" Background="Transparent" BorderThickness="0"
+                         VerticalContentAlignment="Center" FontSize="13"/>
+            </Border>
+
+            <StackPanel x:Name="PanelTargetPack" Grid.Row="5">
+                <TextBlock Text="Paquete de destino:" FontWeight="SemiBold" FontSize="12.5" Foreground="#444746" Margin="0,0,0,4"/>
+                <ComboBox x:Name="CmbPacks" Height="34" VerticalContentAlignment="Center"
+                          FontSize="13" IsEditable="True"/>
+            </StackPanel>
+
+            <StackPanel Grid.Row="6" Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,14,0,0">
+                <Button Content="Cancelar" Width="96" Margin="0,0,10,0"
+                        IsCancel="True" Style="{StaticResource M3OutlinedButtonStyle}"
+                        Click="BtnCancel_Click"/>
+                <Button x:Name="BtnOk" Content="Agregar" Width="116"
+                        IsDefault="True" Style="{StaticResource M3FilledButtonStyle}"
+                        Click="BtnOk_Click"/>
+            </StackPanel>
+        </Grid>
+    </Border>
 </Window>

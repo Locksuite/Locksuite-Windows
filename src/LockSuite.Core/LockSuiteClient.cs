@@ -174,10 +174,12 @@ public sealed class LockSuiteClient
         => ToDetailedResult(await SendCommandAsync("RemoveDomain", payload: domain, sessionToken: sessionToken));
 
     public async Task<bool> SaveConfigAsync(WhitelistConfig config, string sessionToken)
+        => (await SaveConfigDetailedAsync(config, sessionToken)).Success;
+
+    public async Task<(bool Success, bool Unauthorized, string? Error)> SaveConfigDetailedAsync(WhitelistConfig config, string sessionToken)
     {
         string payload = config.ToJson();
-        var resp = await SendCommandAsync("SaveConfig", payload: payload, sessionToken: sessionToken);
-        return resp.Success;
+        return ToDetailedResult(await SendCommandAsync("SaveConfig", payload: payload, sessionToken: sessionToken));
     }
 
     public async Task<string> TestWfpAsync(string sessionToken)
@@ -204,20 +206,44 @@ public sealed class LockSuiteClient
     public async Task<(bool Success, bool Unauthorized, string? Error)> SetSniInspectionDetailedAsync(bool enabled, string sessionToken)
         => ToDetailedResult(await SendCommandAsync("SetSniInspection", payload: enabled ? "true" : "false", sessionToken: sessionToken));
 
-    /// <summary>Abre el modo portal cautivo por unos minutos (requiere tutor). Devuelve el error si falló.</summary>
-    public async Task<(bool Success, string? Error)> StartCaptivePortalAsync(int minutes, string sessionToken)
+    /// <summary>Abre el modo portal cautivo por unos minutos (accesible para usuario y tutor).</summary>
+    public async Task<(bool Success, string? Error)> StartCaptivePortalAsync(int minutes, string? sessionToken = null)
     {
         var res = await StartCaptivePortalDetailedAsync(minutes, sessionToken);
         return (res.Success, res.Error);
     }
 
-    public async Task<(bool Success, bool Unauthorized, string? Error)> StartCaptivePortalDetailedAsync(int minutes, string sessionToken)
-        => ToDetailedResult(await SendCommandAsync("StartCaptivePortal", payload: minutes.ToString(), sessionToken: sessionToken));
+    public async Task<(bool Success, bool Unauthorized, string? Error)> StartCaptivePortalDetailedAsync(int minutes, string? sessionToken = null)
+        => ToDetailedResult(await SendCommandAsync("StartCaptivePortal", payload: minutes.ToString(), sessionToken: sessionToken, timeoutMs: 8000));
 
-    public async Task<bool> EndCaptivePortalAsync(string sessionToken)
+    public async Task<(bool Success, StartCaptivePortalResultDto? Result, string? Error)> StartCaptivePortalWithInfoAsync(int minutes, string? sessionToken = null)
+    {
+        var resp = await SendCommandAsync("StartCaptivePortal", payload: minutes.ToString(), sessionToken: sessionToken, timeoutMs: 8000);
+        if (!resp.Success)
+        {
+            return (false, null, resp.ErrorMessage);
+        }
+
+        StartCaptivePortalResultDto? dto = null;
+        if (!string.IsNullOrWhiteSpace(resp.Payload))
+        {
+            if (resp.Payload.TrimStart().StartsWith('{'))
+            {
+                try { dto = JsonSerializer.Deserialize<StartCaptivePortalResultDto>(resp.Payload, JsonOpts); }
+                catch { }
+            }
+            else if (int.TryParse(resp.Payload, out int count))
+            {
+                dto = new StartCaptivePortalResultDto { OpenedCount = count };
+            }
+        }
+        return (true, dto, null);
+    }
+
+    public async Task<bool> EndCaptivePortalAsync(string? sessionToken = null)
         => (await EndCaptivePortalDetailedAsync(sessionToken)).Success;
 
-    public async Task<(bool Success, bool Unauthorized, string? Error)> EndCaptivePortalDetailedAsync(string sessionToken)
+    public async Task<(bool Success, bool Unauthorized, string? Error)> EndCaptivePortalDetailedAsync(string? sessionToken = null)
         => ToDetailedResult(await SendCommandAsync("EndCaptivePortal", sessionToken: sessionToken));
 
     private static (bool Success, bool Unauthorized, string? Error) ToDetailedResult(IpcResponse resp)

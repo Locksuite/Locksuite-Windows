@@ -11,6 +11,122 @@
         <converters:BoolToVisibilityConverter x:Key="BoolToVis"/>
         <converters:InverseBoolToVisibilityConverter x:Key="InverseBoolToVis"/>
         <converters:BoolYesNoConverter x:Key="BoolYesNo"/>
+        <converters:InverseBoolConverter x:Key="InverseBool"/>
         <converters:BlockedDomainNoteConverter x:Key="BlockedDomainNote"/>
+
+        <!-- Material Design 3 / Google Semantic Color Tokens -->
+        <SolidColorBrush x:Key="M3Surface" Color="#F8FAFD"/>
+        <SolidColorBrush x:Key="M3SurfaceContainerLowest" Color="#FFFFFF"/>
+        <SolidColorBrush x:Key="M3SurfaceContainerLow" Color="#F0F4F9"/>
+        <SolidColorBrush x:Key="M3SurfaceContainer" Color="#E9EEF6"/>
+        <SolidColorBrush x:Key="M3SurfaceContainerHigh" Color="#E1E6EE"/>
+        <SolidColorBrush x:Key="M3Primary" Color="#0B57D0"/>
+        <SolidColorBrush x:Key="M3PrimaryHover" Color="#0842A0"/>
+        <SolidColorBrush x:Key="M3PrimaryContainer" Color="#D3E3FD"/>
+        <SolidColorBrush x:Key="M3OnPrimaryContainer" Color="#041E49"/>
+        <SolidColorBrush x:Key="M3OnSurface" Color="#1F1F1F"/>
+        <SolidColorBrush x:Key="M3OnSurfaceVariant" Color="#444746"/>
+        <SolidColorBrush x:Key="M3OutlineVariant" Color="#DDE3EA"/>
+        <SolidColorBrush x:Key="M3SuccessContainer" Color="#E6F4EA"/>
+        <SolidColorBrush x:Key="M3OnSuccessContainer" Color="#137333"/>
+        <SolidColorBrush x:Key="M3WarningContainer" Color="#FEF7E0"/>
+        <SolidColorBrush x:Key="M3OnWarningContainer" Color="#B06000"/>
+        <SolidColorBrush x:Key="M3ErrorContainer" Color="#FCE8E6"/>
+        <SolidColorBrush x:Key="M3OnErrorContainer" Color="#C5221F"/>
+
+        <!-- M3 Filled Primary Pill Button -->
+        <Style x:Key="M3FilledButtonStyle" TargetType="Button">
+            <Setter Property="Background" Value="{StaticResource M3Primary}"/>
+            <Setter Property="Foreground" Value="White"/>
+            <Setter Property="FontSize" Value="13.5"/>
+            <Setter Property="FontWeight" Value="SemiBold"/>
+            <Setter Property="Padding" Value="18,8"/>
+            <Setter Property="MinHeight" Value="38"/>
+            <Setter Property="BorderThickness" Value="0"/>
+            <Setter Property="Cursor" Value="Hand"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Button">
+                        <Border x:Name="Bg" Background="{TemplateBinding Background}" CornerRadius="20" Padding="{TemplateBinding Padding}">
+                            <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="Bg" Property="Background" Value="{StaticResource M3PrimaryHover}"/>
+                            </Trigger>
+                            <Trigger Property="IsPressed" Value="True">
+                                <Setter TargetName="Bg" Property="Opacity" Value="0.9"/>
+                            </Trigger>
+                            <Trigger Property="IsEnabled" Value="False">
+                                <Setter TargetName="Bg" Property="Background" Value="#D5DCE4"/>
+                                <Setter Property="Foreground" Value="#747775"/>
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
+        <!-- M3 Tonal Pill Button -->
+        <Style x:Key="M3TonalButtonStyle" TargetType="Button">
+            <Setter Property="Background" Value="{StaticResource M3PrimaryContainer}"/>
+            <Setter Property="Foreground" Value="{StaticResource M3OnPrimaryContainer}"/>
+            <Setter Property="FontSize" Value="13"/>
+            <Setter Property="FontWeight" Value="SemiBold"/>
+            <Setter Property="Padding" Value="16,8"/>
+            <Setter Property="MinHeight" Value="36"/>
+            <Setter Property="BorderThickness" Value="0"/>
+            <Setter Property="Cursor" Value="Hand"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Button">
+                        <Border x:Name="Bg" Background="{TemplateBinding Background}" CornerRadius="18" Padding="{TemplateBinding Padding}">
+                            <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="Bg" Property="Background" Value="#C2D7FC"/>
+                            </Trigger>
+                            <Trigger Property="IsEnabled" Value="False">
+                                <Setter TargetName="Bg" Property="Opacity" Value="0.55"/>
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
+        <!-- M3 Outlined Pill Button -->
+        <Style x:Key="M3OutlinedButtonStyle" TargetType="Button">
+            <Setter Property="Background" Value="White"/>
+            <Setter Property="Foreground" Value="{StaticResource M3OnSurface}"/>
+            <Setter Property="BorderBrush" Value="{StaticResource M3OutlineVariant}"/>
+            <Setter Property="BorderThickness" Value="1"/>
+            <Setter Property="FontSize" Value="13"/>
+            <Setter Property="FontWeight" Value="SemiBold"/>
+            <Setter Property="Padding" Value="16,8"/>
+            <Setter Property="MinHeight" Value="36"/>
+            <Setter Property="Cursor" Value="Hand"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Button">
+                        <Border x:Name="Bg" Background="{TemplateBinding Background}"
+                                BorderBrush="{TemplateBinding BorderBrush}"
+                                BorderThickness="{TemplateBinding BorderThickness}"
+                                CornerRadius="18" Padding="{TemplateBinding Padding}">
+                            <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="Bg" Property="Background" Value="{StaticResource M3SurfaceContainerLow}"/>
+                            </Trigger>
+                            <Trigger Property="IsEnabled" Value="False">
+                                <Setter TargetName="Bg" Property="Opacity" Value="0.55"/>
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
     </Application.Resources>
 </Application>
