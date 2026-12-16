@@ -24,7 +24,7 @@ public static class Program
 {
     public const string ServiceName = "LockSuiteService";
     public const string DisplayName = "LockSuite Filtering Service";
-    public const string Version = "0.6.7";
+    public const string Version = "0.6.8";
 
     public static int Main(string[] args)
         => DispatchMain(args);
