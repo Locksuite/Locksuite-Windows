@@ -3,6 +3,7 @@ using System.Diagnostics;
 using System.IO;
 using System.Linq;
 using System.Runtime.InteropServices;
+using Microsoft.Extensions.Logging;
 
 namespace LockSuite.Service.Security;
 
@@ -13,8 +14,9 @@ namespace LockSuite.Service.Security;
 public static class AclHelper
 {
     private const string RestrictedGrantArgs = "/inheritance:r /grant:r \"*S-1-5-18:(OI)(CI)F\" \"*S-1-5-32-544:(OI)(CI)F\"";
+    private const int IcaclsTimeoutMs = 15_000;
 
-    public static void SecureProgramDataDirectory()
+    public static void SecureProgramDataDirectory(ILogger? logger = null)
     {
         if (!RuntimeInformation.IsOSPlatform(OSPlatform.Windows)) return;
 
@@ -27,11 +29,14 @@ public static class AclHelper
                 Directory.CreateDirectory(locksuiteDir);
             }
 
-            ApplyRestrictedDirectoryAcl(locksuiteDir);
+            if (!ApplyRestrictedDirectoryAcl(locksuiteDir, null, logger))
+            {
+                logger?.LogWarning("No se pudieron endurecer completamente los permisos NTFS en '{Dir}'.", locksuiteDir);
+            }
         }
-        catch
+        catch (Exception ex)
         {
-            // Best-effort: no interrumpe el arranque del servicio si icacls falla
+            logger?.LogWarning(ex, "Error al asegurar permisos NTFS de ProgramData\\LockSuite.");
         }
     }
 
@@ -40,7 +45,7 @@ public static class AclHelper
     /// comando: en Windows esa combinacion borra la DACL de los archivos existentes dejandolos
     /// con Acceso denegado incluso para SYSTEM y Administradores).
     /// </summary>
-    internal static bool ApplyRestrictedDirectoryAcl(string targetDir, string? grantArgsOverride = null)
+    internal static bool ApplyRestrictedDirectoryAcl(string targetDir, string? grantArgsOverride = null, ILogger? logger = null)
     {
         if (!RuntimeInformation.IsOSPlatform(OSPlatform.Windows)) return true;
         if (string.IsNullOrWhiteSpace(targetDir) || !Directory.Exists(targetDir)) return false;
@@ -51,7 +56,7 @@ public static class AclHelper
         string grantArgs = string.IsNullOrWhiteSpace(grantArgsOverride) ? RestrictedGrantArgs : grantArgsOverride;
 
         // Paso 1: quitar herencia y fijar ACEs heredables (OI)(CI) únicamente en la carpeta raíz (SIN /T).
-        if (!RunIcacls(icaclsPath, $"\"{targetDir}\" {grantArgs}"))
+        if (!RunIcacls(icaclsPath, $"\"{targetDir}\" {grantArgs}", logger))
         {
             return false;
         }
@@ -60,13 +65,13 @@ public static class AclHelper
         // para que hereden la ACL de targetDir (y reparar archivos que hubieran quedado con DACL vacía).
         if (Directory.EnumerateFileSystemEntries(targetDir).Any())
         {
-            return RunIcacls(icaclsPath, $"\"{Path.Combine(targetDir, "*")}\" /reset /T");
+            return RunIcacls(icaclsPath, $"\"{Path.Combine(targetDir, "*")}\" /reset /T", logger);
         }
 
         return true;
     }
 
-    private static bool RunIcacls(string icaclsPath, string arguments)
+    private static bool RunIcacls(string icaclsPath, string arguments, ILogger? logger)
     {
         try
         {
@@ -85,16 +90,24 @@ public static class AclHelper
             if (proc == null) return false;
             var outTask = proc.StandardOutput.ReadToEndAsync();
             var errTask = proc.StandardError.ReadToEndAsync();
-            if (!proc.WaitForExit(5000))
+            if (!proc.WaitForExit(IcaclsTimeoutMs))
             {
                 try { proc.Kill(true); } catch { }
+                logger?.LogWarning("icacls.exe superó el tiempo de espera ({Ms} ms) para: {Args}", IcaclsTimeoutMs, arguments);
                 return false;
             }
             System.Threading.Tasks.Task.WhenAll(outTask, errTask).Wait(500);
-            return proc.ExitCode == 0;
+            if (proc.ExitCode != 0)
+            {
+                string err = errTask.IsCompletedSuccessfully ? errTask.Result.Trim() : string.Empty;
+                logger?.LogWarning("icacls.exe devolvió código {Code} para '{Args}': {Error}", proc.ExitCode, arguments, err);
+                return false;
+            }
+            return true;
         }
-        catch
+        catch (Exception ex)
         {
+            logger?.LogWarning(ex, "Error ejecutando icacls.exe ({Args})", arguments);
             return false;
         }
     }

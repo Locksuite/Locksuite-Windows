@@ -17,10 +17,34 @@ public sealed class WfpManager : IWfpManager
     private readonly object _rulesLock = new();
     private IntPtr _engineHandle = IntPtr.Zero;
     private IntPtr _dynamicEngineHandle = IntPtr.Zero;
-    private bool _isActive;
+    private volatile bool _isActive;
     private bool _isSimulationMode;
     private readonly bool _forceSimulation;
     private long _simNextId = 100_000;
+    private int _dynamicSessionEpoch;
+
+    internal delegate ulong AddFilterTestDelegate(
+        IPAddress ip,
+        ushort? remotePort,
+        byte? protocol,
+        IntPtr engineHandle,
+        out uint status);
+
+    internal AddFilterTestDelegate? AddFilterOverrideForTests { get; set; }
+    internal Func<IntPtr, uint>? CloseEngineOverrideForTests { get; set; }
+    internal Func<IntPtr, ulong, uint>? DeleteFilterOverrideForTests { get; set; }
+    internal Action? BeforeRegisterDynamicRuleForTests { get; set; }
+
+    internal void ConfigureFakeKernelHandlesForTests(IntPtr baseHandle, IntPtr dynamicHandle, bool isActive = true)
+    {
+        lock (_engineLock)
+        {
+            _engineHandle = baseHandle;
+            _dynamicEngineHandle = dynamicHandle;
+            _isSimulationMode = false;
+            _isActive = isActive;
+        }
+    }
 
     public const int MaxDynamicRules = 4096;
 
@@ -74,6 +98,10 @@ public sealed class WfpManager : IWfpManager
     private static readonly Guid KeyRecvLocalNet172 = new("9b1d2e01-0020-4a01-8b01-10c6b7e5a020");
     private static readonly Guid KeyRecvLocalNet192 = new("9b1d2e01-0021-4a01-8b01-10c6b7e5a021");
     private static readonly Guid KeyRecvLocalNet169 = new("9b1d2e01-0022-4a01-8b01-10c6b7e5a022");
+    private static readonly Guid KeyLocalNetV6LinkLocal     = new("9b1d2e01-0023-4a01-8b01-10c6b7e5a023");
+    private static readonly Guid KeyLocalNetV6Ula           = new("9b1d2e01-0024-4a01-8b01-10c6b7e5a024");
+    private static readonly Guid KeyRecvLocalNetV6LinkLocal = new("9b1d2e01-0025-4a01-8b01-10c6b7e5a025");
+    private static readonly Guid KeyRecvLocalNetV6Ula       = new("9b1d2e01-0026-4a01-8b01-10c6b7e5a026");
 
     private static readonly Guid[] BaseFilterKeys =
     {
@@ -88,7 +116,8 @@ public sealed class WfpManager : IWfpManager
         KeyLocalNet10, KeyLocalNet172, KeyLocalNet192, KeyLocalNet169,
         KeyRecvLoopbackV4, KeyRecvLoopbackV6, KeyRecvDhcpV4, KeyRecvDhcpV6,
         KeyRecvBlockV4, KeyRecvBlockV6,
-        KeyRecvLocalNet10, KeyRecvLocalNet172, KeyRecvLocalNet192, KeyRecvLocalNet169
+        KeyRecvLocalNet10, KeyRecvLocalNet172, KeyRecvLocalNet192, KeyRecvLocalNet169,
+        KeyLocalNetV6LinkLocal, KeyLocalNetV6Ula, KeyRecvLocalNetV6LinkLocal, KeyRecvLocalNetV6Ula
     };
 
     // (red local: direcciones privadas addr/mask en host byte order)
@@ -98,6 +127,12 @@ public sealed class WfpManager : IWfpManager
         (0xAC100000u, 0xFFF00000u, KeyLocalNet172, KeyRecvLocalNet172, "172.16.0.0/12"),   // 172.16.0.0/12
         (0xC0A80000u, 0xFFFF0000u, KeyLocalNet192, KeyRecvLocalNet192, "192.168.0.0/16"),  // 192.168.0.0/16
         (0xA9FE0000u, 0xFFFF0000u, KeyLocalNet169, KeyRecvLocalNet169, "169.254.0.0/16"),  // link-local
+    };
+
+    private static readonly (byte[] AddrPrefix, byte PrefixLength, Guid ConnectKey, Guid RecvKey, string Name)[] PrivateRangesV6 =
+    {
+        (new byte[] { 0xFE, 0x80, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 }, 10, KeyLocalNetV6LinkLocal, KeyRecvLocalNetV6LinkLocal, "fe80::/10"),
+        (new byte[] { 0xFC, 0x00, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 }, 7,  KeyLocalNetV6Ula,       KeyRecvLocalNetV6Ula,       "fc00::/7"),
     };
 
     // Control de reglas dinamicas (por IP) con claves aleatorias, rastreadas por id en memoria.
@@ -344,11 +379,17 @@ public sealed class WfpManager : IWfpManager
         byte? protocol,
         TimeSpan duration)
     {
+        if (!_isActive)
+            return 0;
+
         var expiresAt = DateTimeOffset.UtcNow.Add(duration);
 
         // 1. Fast-path atómico bajo _rulesLock: si la regla ya existe, extender TTL sin tocar WFP.
         lock (_rulesLock)
         {
+            if (!_isActive)
+                return 0;
+
             if (_ipToFilterId.TryGetValue(lookupKey, out ulong existingFilterId) &&
                 _dynamicRules.TryGetValue(existingFilterId, out var existingInfo))
             {
@@ -363,26 +404,42 @@ public sealed class WfpManager : IWfpManager
         // 2. Crear filtro en WFP fuera de _rulesLock (usando la sesión dinámica si está abierta).
         ulong filterId = 0;
         bool useKernel = false;
+        bool createdOnSecondary = false;
+        int sessionEpoch;
         lock (_engineLock)
         {
+            if (!_isActive)
+                return 0;
+
+            sessionEpoch = Volatile.Read(ref _dynamicSessionEpoch);
             bool usingSecondaryDynamic = _dynamicEngineHandle != IntPtr.Zero;
             IntPtr targetHandle = usingSecondaryDynamic ? _dynamicEngineHandle : _engineHandle;
             if (!_isSimulationMode && targetHandle != IntPtr.Zero)
             {
                 useKernel = true;
-                filterId = AddIpOrPortFilter(ip, remotePort, protocol, targetHandle, out uint addStatus);
+                filterId = AddFilterDispatch(ip, remotePort, protocol, targetHandle, out uint addStatus);
                 if (filterId == 0 && usingSecondaryDynamic &&
                     (addStatus == WfpConstants.FWP_E_INCOMPATIBLE_LIFETIME || addStatus == WfpConstants.FWP_E_WRONG_SESSION))
                 {
                     _logger.LogWarning(
                         "Sesión dinámica secundaria incompatible al agregar regla temporal (0x{Status:X8}). Cerrando secundaria y reintentando en sesión base.",
                         addStatus);
-                    NativeMethods.FwpmEngineClose0(_dynamicEngineHandle);
+                    CloseEngineDispatch(_dynamicEngineHandle);
                     _dynamicEngineHandle = IntPtr.Zero;
+                    sessionEpoch = Interlocked.Increment(ref _dynamicSessionEpoch);
+                    lock (_rulesLock)
+                    {
+                        _dynamicRules.Clear();
+                        _ipToFilterId.Clear();
+                    }
                     if (_engineHandle != IntPtr.Zero)
                     {
-                        filterId = AddIpOrPortFilter(ip, remotePort, protocol, _engineHandle, out _);
+                        filterId = AddFilterDispatch(ip, remotePort, protocol, _engineHandle, out _);
                     }
+                }
+                else if (usingSecondaryDynamic && filterId != 0)
+                {
+                    createdOnSecondary = true;
                 }
             }
         }
@@ -395,6 +452,8 @@ public sealed class WfpManager : IWfpManager
         if (filterId == 0)
             return 0;
 
+        BeforeRegisterDynamicRuleForTests?.Invoke();
+
         ulong duplicateToDelete = 0;
         List<ulong>? evictedToDelete = null;
         ulong resultFilterId = filterId;
@@ -402,7 +461,12 @@ public sealed class WfpManager : IWfpManager
         // 3. Registrar atómicamente bajo _rulesLock, resolviendo carreras y límite MaxDynamicRules.
         lock (_rulesLock)
         {
-            if (_ipToFilterId.TryGetValue(lookupKey, out ulong winnerFilterId) &&
+            if (!_isActive || (createdOnSecondary && Volatile.Read(ref _dynamicSessionEpoch) != sessionEpoch))
+            {
+                duplicateToDelete = useKernel ? filterId : 0;
+                resultFilterId = 0;
+            }
+            else if (_ipToFilterId.TryGetValue(lookupKey, out ulong winnerFilterId) &&
                 _dynamicRules.TryGetValue(winnerFilterId, out var winnerInfo))
             {
                 if (expiresAt > winnerInfo.ExpiresAt)
@@ -467,13 +531,13 @@ public sealed class WfpManager : IWfpManager
                 {
                     if (duplicateToDelete != 0)
                     {
-                        NativeMethods.FwpmFilterDeleteById0(targetHandle, duplicateToDelete);
+                        DeleteFilterByIdDispatch(targetHandle, duplicateToDelete);
                     }
                     if (evictedToDelete != null)
                     {
                         foreach (ulong evId in evictedToDelete)
                         {
-                            NativeMethods.FwpmFilterDeleteById0(targetHandle, evId);
+                            DeleteFilterByIdDispatch(targetHandle, evId);
                         }
                     }
                 }
@@ -481,6 +545,35 @@ public sealed class WfpManager : IWfpManager
         }
 
         return resultFilterId;
+    }
+
+    private ulong AddFilterDispatch(IPAddress ip, ushort? remotePort, byte? protocol, IntPtr engineHandle, out uint status)
+    {
+        if (AddFilterOverrideForTests != null)
+        {
+            return AddFilterOverrideForTests(ip, remotePort, protocol, engineHandle, out status);
+        }
+        return AddIpOrPortFilter(ip, remotePort, protocol, engineHandle, out status);
+    }
+
+    private void CloseEngineDispatch(IntPtr engineHandle)
+    {
+        if (CloseEngineOverrideForTests != null)
+        {
+            CloseEngineOverrideForTests(engineHandle);
+            return;
+        }
+        NativeMethods.FwpmEngineClose0(engineHandle);
+    }
+
+    private void DeleteFilterByIdDispatch(IntPtr engineHandle, ulong filterId)
+    {
+        if (DeleteFilterOverrideForTests != null)
+        {
+            DeleteFilterOverrideForTests(engineHandle, filterId);
+            return;
+        }
+        NativeMethods.FwpmFilterDeleteById0(engineHandle, filterId);
     }
 
     public void RemoveDynamicRule(ulong filterId)
@@ -569,7 +662,7 @@ public sealed class WfpManager : IWfpManager
             {
                 if (canDeleteKernel)
                 {
-                    NativeMethods.FwpmFilterDeleteById0(targetHandle, filterId);
+                    DeleteFilterByIdDispatch(targetHandle, filterId);
                 }
                 _logger.LogDebug("Regla WFP dinámica removida: IP={IP}, FilterId={Id}", ip, filterId);
             }
@@ -580,31 +673,43 @@ public sealed class WfpManager : IWfpManager
     {
         lock (_engineLock)
         {
+            _isActive = false;
             CancelAutoRollback();
+            _expirationTimer?.Dispose();
+            _expirationTimer = null;
             RemoveAllDynamicRules();
+
+            bool usingFakeTestHooks =
+                AddFilterOverrideForTests != null ||
+                CloseEngineOverrideForTests != null ||
+                DeleteFilterOverrideForTests != null;
 
             if (_dynamicEngineHandle != IntPtr.Zero)
             {
-                NativeMethods.FwpmEngineClose0(_dynamicEngineHandle);
+                CloseEngineDispatch(_dynamicEngineHandle);
                 _dynamicEngineHandle = IntPtr.Zero;
+                Interlocked.Increment(ref _dynamicSessionEpoch);
             }
 
             if (_engineHandle != IntPtr.Zero)
             {
-                // Borrado por CLAVE (no por id): limpia de forma confiable incluso filtros
-                // base que hayan quedado de una instancia previa.
-                foreach (var key in BaseFilterKeys)
+                if (!usingFakeTestHooks)
                 {
-                    var k = key;
-                    NativeMethods.FwpmFilterDeleteByKey0(_engineHandle, in k);
-                }
+                    // Borrado por CLAVE (no por id): limpia de forma confiable incluso filtros
+                    // base que hayan quedado de una instancia previa.
+                    foreach (var key in BaseFilterKeys)
+                    {
+                        var k = key;
+                        NativeMethods.FwpmFilterDeleteByKey0(_engineHandle, in k);
+                    }
 
-                NativeMethods.FwpmSubLayerDeleteByKey0(_engineHandle, in WfpConstants.LockSuiteSubLayerGuid);
-                NativeMethods.FwpmEngineClose0(_engineHandle);
+                    DeleteAllSubLayerFiltersBestEffort(_engineHandle);
+                    NativeMethods.FwpmSubLayerDeleteByKey0(_engineHandle, in WfpConstants.LockSuiteSubLayerGuid);
+                }
+                CloseEngineDispatch(_engineHandle);
                 _engineHandle = IntPtr.Zero;
             }
 
-            _isActive = false;
             _logger.LogInformation("WFP Rollback completado. Todas las reglas y subcapa han sido removidas.");
         }
     }
@@ -646,6 +751,7 @@ public sealed class WfpManager : IWfpManager
                     var k = key;
                     NativeMethods.FwpmFilterDeleteByKey0(handle, in k);
                 }
+                DeleteAllSubLayerFiltersBestEffort(handle);
                 NativeMethods.FwpmSubLayerDeleteByKey0(handle, in WfpConstants.LockSuiteSubLayerGuid);
                 _logger.LogInformation("HardReset: filtros base y subcapa de LockSuite removidos de WFP.");
             }
@@ -653,6 +759,80 @@ public sealed class WfpManager : IWfpManager
             {
                 NativeMethods.FwpmEngineClose0(handle);
             }
+        }
+    }
+
+    private void DeleteAllSubLayerFiltersBestEffort(IntPtr engineHandle)
+    {
+        var idsToDelete = new List<ulong>();
+        IntPtr enumHandle = IntPtr.Zero;
+        try
+        {
+            uint createStatus = NativeMethods.FwpmFilterCreateEnumHandle0(engineHandle, IntPtr.Zero, out enumHandle);
+            if (createStatus != 0 || enumHandle == IntPtr.Zero)
+            {
+                _logger.LogDebug("FwpmFilterCreateEnumHandle0 retornó 0x{Status:X8}; omitiendo enumeración de subcapa.", createStatus);
+                return;
+            }
+
+            const uint BatchSize = 256;
+            while (true)
+            {
+                IntPtr entries = IntPtr.Zero;
+                uint count = 0;
+                try
+                {
+                    uint enumStatus = NativeMethods.FwpmFilterEnum0(engineHandle, enumHandle, BatchSize, out entries, out count);
+                    if (enumStatus != 0 || entries == IntPtr.Zero || count == 0)
+                    {
+                        break;
+                    }
+
+                    for (int i = 0; i < (int)count; i++)
+                    {
+                        IntPtr filterPtr = Marshal.ReadIntPtr(entries, i * IntPtr.Size);
+                        if (filterPtr == IntPtr.Zero) continue;
+
+                        var filter = Marshal.PtrToStructure<FWPM_FILTER0>(filterPtr);
+                        if (filter.subLayerKey == WfpConstants.LockSuiteSubLayerGuid && filter.filterId != 0)
+                        {
+                            idsToDelete.Add(filter.filterId);
+                        }
+                    }
+
+                    if (count < BatchSize)
+                    {
+                        break;
+                    }
+                }
+                finally
+                {
+                    if (entries != IntPtr.Zero)
+                    {
+                        NativeMethods.FwpmFreeMemory0(ref entries);
+                    }
+                }
+            }
+        }
+        catch (Exception ex)
+        {
+            _logger.LogDebug(ex, "Error enumerando filtros de subcapa WFP (best-effort).");
+        }
+        finally
+        {
+            if (enumHandle != IntPtr.Zero)
+            {
+                try { NativeMethods.FwpmFilterDestroyEnumHandle0(engineHandle, enumHandle); } catch { }
+            }
+        }
+
+        foreach (ulong filterId in idsToDelete)
+        {
+            try
+            {
+                NativeMethods.FwpmFilterDeleteById0(engineHandle, filterId);
+            }
+            catch { /* best-effort */ }
         }
     }
 
@@ -812,10 +992,17 @@ public sealed class WfpManager : IWfpManager
         }
     }
 
-    // Agrega o quita los 4 permisos de rangos privados (IPv4) en CONNECT_V4 y RECV_ACCEPT_V4. Idempotente.
+    // Agrega o quita los permisos de rangos privados (IPv4 e IPv6) en CONNECT y RECV_ACCEPT. Idempotente.
     private void ApplyLocalNetworkPermits(bool enabled)
     {
         foreach (var r in PrivateRangesV4)
+        {
+            var ck = r.ConnectKey;
+            var rk = r.RecvKey;
+            NativeMethods.FwpmFilterDeleteByKey0(_engineHandle, in ck);
+            NativeMethods.FwpmFilterDeleteByKey0(_engineHandle, in rk);
+        }
+        foreach (var r in PrivateRangesV6)
         {
             var ck = r.ConnectKey;
             var rk = r.RecvKey;
@@ -836,7 +1023,19 @@ public sealed class WfpManager : IWfpManager
                 _logger.LogWarning(ex, "No se pudo agregar el permiso de red local {Range}", r.Name);
             }
         }
-        _logger.LogInformation("Permiso de red local (direcciones privadas) ACTIVADO.");
+        foreach (var r in PrivateRangesV6)
+        {
+            try
+            {
+                AddSubnetPermitFilterV6(r.ConnectKey, WfpConstants.FWPM_LAYER_ALE_AUTH_CONNECT_V6, r.AddrPrefix, r.PrefixLength, $"Permit red local IPv6 {r.Name}");
+                AddSubnetPermitFilterV6(r.RecvKey, WfpConstants.FWPM_LAYER_ALE_AUTH_RECV_ACCEPT_V6, r.AddrPrefix, r.PrefixLength, $"Permit red local IPv6 entrante {r.Name}");
+            }
+            catch (Exception ex)
+            {
+                _logger.LogWarning(ex, "No se pudo agregar el permiso de red local IPv6 {Range}", r.Name);
+            }
+        }
+        _logger.LogInformation("Permiso de red local (direcciones privadas IPv4/IPv6) ACTIVADO.");
     }
 
     private static FWP_VALUE0 CreateWeight(ulong weight, out IntPtr allocPtr)
@@ -990,6 +1189,37 @@ public sealed class WfpManager : IWfpManager
 
             uint status = AddFilterCore(
                 _engineHandle, filterKey, "LockSuite " + label, "Permite la red local (direcciones privadas)",
+                layerGuid, 60, WfpConstants.FWP_ACTION_PERMIT, conditions, out _);
+
+            if (status != 0 && status != WfpConstants.FWP_E_ALREADY_EXISTS)
+                throw new InvalidOperationException($"FwpmFilterAdd0 ('{label}') falló. Código: 0x{status:X8}");
+        }
+        finally
+        {
+            Marshal.FreeHGlobal(addrMaskPtr);
+        }
+    }
+
+    // Permiso a un rango IPv6 (prefijo de 16 bytes + longitud de prefijo).
+    private void AddSubnetPermitFilterV6(Guid filterKey, Guid layerGuid, byte[] addrPrefix, byte prefixLength, string label)
+    {
+        IntPtr addrMaskPtr = Marshal.AllocHGlobal(Marshal.SizeOf<FWP_V6_ADDR_AND_MASK>());
+        try
+        {
+            Marshal.StructureToPtr(new FWP_V6_ADDR_AND_MASK { addr = addrPrefix, prefixLength = prefixLength }, addrMaskPtr, false);
+
+            var conditions = new[]
+            {
+                new FWPM_FILTER_CONDITION0
+                {
+                    fieldKey = WfpConstants.FWPM_CONDITION_IP_REMOTE_ADDRESS,
+                    matchType = WfpConstants.FWP_MATCH_EQUAL,
+                    conditionValue = new FWP_CONDITION_VALUE0 { type = WfpConstants.FWP_V6_ADDR_MASK, v6AddrMask = addrMaskPtr }
+                }
+            };
+
+            uint status = AddFilterCore(
+                _engineHandle, filterKey, "LockSuite " + label, "Permite la red local IPv6 (direcciones privadas/link-local)",
                 layerGuid, 60, WfpConstants.FWP_ACTION_PERMIT, conditions, out _);
 
             if (status != 0 && status != WfpConstants.FWP_E_ALREADY_EXISTS)

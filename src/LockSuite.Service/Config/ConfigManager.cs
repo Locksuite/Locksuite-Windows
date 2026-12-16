@@ -35,6 +35,7 @@ public sealed class ConfigManager
     private readonly string _backupTextPath;
     private readonly ILogger<ConfigManager> _logger;
     private readonly object _lock = new();
+    private readonly object _mutationLock = new();
     private WhitelistConfig _currentConfig;
 
     /// <summary>Patrones activos (permitidos y de bloqueo). Inmutable: se reemplaza entero en cada cambio.</summary>
@@ -102,6 +103,70 @@ public sealed class ConfigManager
     }
 
     /// <summary>
+    /// Devuelve una copia profunda y aislada de la configuración actual para diagnóstico/reportes
+    /// sin exponer las listas internas a carreras con mutaciones concurrentes.
+    /// </summary>
+    public WhitelistConfig GetDiagnosticsSnapshot()
+    {
+        lock (_lock)
+        {
+            return CloneConfig(_currentConfig);
+        }
+    }
+
+    private static WhitelistConfig CloneConfig(WhitelistConfig? src)
+    {
+        if (src == null) return new WhitelistConfig();
+
+        var clone = new WhitelistConfig
+        {
+            Version = src.Version,
+            FailClosed = src.FailClosed,
+            LearningMode = src.LearningMode,
+            AllowLocalNetwork = src.AllowLocalNetwork,
+            SniInspectionEnabled = src.SniInspectionEnabled,
+            Packs = new System.Collections.Generic.List<DomainPack>(src.Packs?.Count ?? 0)
+        };
+
+        if (src.Packs != null)
+        {
+            foreach (var p in src.Packs)
+            {
+                if (p == null) continue;
+                clone.Packs.Add(new DomainPack
+                {
+                    Id = p.Id,
+                    Name = p.Name ?? "",
+                    Enabled = p.Enabled,
+                    BuiltIn = p.BuiltIn,
+                    Blocks = p.Blocks,
+                    Domains = p.Domains != null ? new System.Collections.Generic.List<string>(p.Domains) : new(),
+                    Excluded = p.Excluded != null ? new System.Collections.Generic.List<string>(p.Excluded) : new()
+                });
+            }
+        }
+
+        return clone;
+    }
+
+    private WhitelistConfig CloneCurrentConfig()
+    {
+        lock (_lock)
+        {
+            return CloneConfig(_currentConfig);
+        }
+    }
+
+    private void CommitCandidateNoNotify(WhitelistConfig candidate)
+    {
+        lock (_lock)
+        {
+            _currentConfig = candidate;
+            RebuildPatternSnapshot();
+        }
+    }
+
+    /// <summary>
     /// Lectura del hot path: sin lock, sobre el snapshot inmutable.
     /// Permitido = coincide con la lista blanca y NO con un paquete de bloqueo activo.
     /// </summary>
@@ -140,72 +205,70 @@ public sealed class ConfigManager
 
     public void UpdateConfig(WhitelistConfig newConfig)
     {
-        lock (_lock)
+        WhitelistConfig notifySnapshot;
+        lock (_mutationLock)
         {
-            var cfg = newConfig ?? new WhitelistConfig();
-            cfg.Packs ??= new();
-            cfg.Packs.RemoveAll(p => p is null);
+            var candidate = CloneConfig(newConfig);
 
             // Sanitiza patrones en cualquier paquete que no sea un preset reconocido del catalogo
             // (evita que un cliente IPC inyecte BuiltIn = true con Id = null o Id desconocido).
-            foreach (var pack in cfg.Packs)
+            foreach (var pack in candidate.Packs)
             {
-                pack.Domains ??= new();
-                pack.Excluded ??= new();
                 if (pack.Id is null || Presets.Find(pack.Id) is null)
                 {
                     pack.Domains.RemoveAll(d => !DomainMatcher.IsValidPattern(d));
                 }
             }
             // Los paquetes de fabrica siempre quedan integros (incluido el bloqueo fijo).
-            PresetSync.Apply(cfg);
+            PresetSync.Apply(candidate);
             // Segunda pasada tras PresetSync por si se migraron extras de paquetes built-in a Personalizados.
-            foreach (var pack in cfg.Packs)
+            foreach (var pack in candidate.Packs)
             {
                 if (pack.Id is null || Presets.Find(pack.Id) is null)
                 {
                     pack.Domains.RemoveAll(d => !DomainMatcher.IsValidPattern(d));
                 }
             }
-            _currentConfig = cfg;
-            SaveToDisk(_currentConfig);
-            RebuildPatternSnapshot();
+
+            SaveToDisk(candidate);
+            CommitCandidateNoNotify(candidate);
+            notifySnapshot = CloneConfig(candidate);
+
+            _logger.LogInformation("Configuracion de lista blanca actualizada. Patrones activos: {Count}, bloqueos: {Blocks}",
+                ActivePatternCount, ActiveBlockPatternCount);
+
+            NotifyConfigChanged(notifySnapshot, revokeDynamicIps: true);
         }
-
-        _logger.LogInformation("Configuracion de lista blanca actualizada. Patrones activos: {Count}, bloqueos: {Blocks}",
-            ActivePatternCount, ActiveBlockPatternCount);
-
-        NotifyConfigChanged(CurrentConfig, revokeDynamicIps: true);
     }
 
     public void TogglePack(string packName, bool enabled)
     {
-        bool changed = false;
-        lock (_lock)
+        lock (_mutationLock)
         {
-            var pack = _currentConfig.Packs.Find(p => string.Equals(p.Name, packName, StringComparison.OrdinalIgnoreCase));
-            if (pack is not null)
-            {
-                pack.Enabled = enabled;
-                SaveToDisk(_currentConfig);
-                RebuildPatternSnapshot();
-                changed = true;
-                _logger.LogInformation("Paquete '{Pack}' {Status}", packName, enabled ? "activado" : "desactivado");
-            }
+            var candidate = CloneCurrentConfig();
+            var pack = candidate.Packs.Find(p => string.Equals(p.Name, packName, StringComparison.OrdinalIgnoreCase));
+            if (pack is null) return;
+
+            pack.Enabled = enabled;
+            SaveToDisk(candidate);
+            CommitCandidateNoNotify(candidate);
+            _logger.LogInformation("Paquete '{Pack}' {Status}", packName, enabled ? "activado" : "desactivado");
+            NotifyConfigChanged(CloneConfig(candidate), revokeDynamicIps: !enabled);
         }
-        if (changed) NotifyConfigChanged(CurrentConfig, revokeDynamicIps: !enabled);
     }
 
     /// <summary>Activa o desactiva el registro de dominios bloqueados (modo aprendizaje).</summary>
     public void SetLearningMode(bool enabled)
     {
-        lock (_lock)
+        lock (_mutationLock)
         {
-            _currentConfig.LearningMode = enabled;
-            SaveToDisk(_currentConfig);
+            var candidate = CloneCurrentConfig();
+            candidate.LearningMode = enabled;
+            SaveToDisk(candidate);
+            CommitCandidateNoNotify(candidate);
+            _logger.LogInformation("Modo aprendizaje {Status}", enabled ? "activado" : "desactivado");
+            NotifyConfigChanged(CloneConfig(candidate), revokeDynamicIps: false);
         }
-        _logger.LogInformation("Modo aprendizaje {Status}", enabled ? "activado" : "desactivado");
-        NotifyConfigChanged(CurrentConfig, revokeDynamicIps: false);
     }
 
     /// <summary>Estado actual del permiso de red local (direcciones privadas).</summary>
@@ -217,13 +280,15 @@ public sealed class ConfigManager
     /// <summary>Permite o bloquea la red local (impresoras, router, NAS). Internet sigue filtrado igual.</summary>
     public void SetAllowLocalNetwork(bool enabled)
     {
-        lock (_lock)
+        lock (_mutationLock)
         {
-            _currentConfig.AllowLocalNetwork = enabled;
-            SaveToDisk(_currentConfig);
+            var candidate = CloneCurrentConfig();
+            candidate.AllowLocalNetwork = enabled;
+            SaveToDisk(candidate);
+            CommitCandidateNoNotify(candidate);
+            _logger.LogInformation("Permiso de red local {Status}", enabled ? "activado" : "desactivado");
+            NotifyConfigChanged(CloneConfig(candidate), revokeDynamicIps: false);
         }
-        _logger.LogInformation("Permiso de red local {Status}", enabled ? "activado" : "desactivado");
-        NotifyConfigChanged(CurrentConfig, revokeDynamicIps: false);
     }
 
     /// <summary>Estado actual de la inspección SNI TLS.</summary>
@@ -235,18 +300,21 @@ public sealed class ConfigManager
     /// <summary>Activa o desactiva la inspección SNI TLS.</summary>
     public void SetSniInspectionEnabled(bool enabled)
     {
-        lock (_lock)
+        lock (_mutationLock)
         {
-            _currentConfig.SniInspectionEnabled = enabled;
-            SaveToDisk(_currentConfig);
+            var candidate = CloneCurrentConfig();
+            candidate.SniInspectionEnabled = enabled;
+            SaveToDisk(candidate);
+            CommitCandidateNoNotify(candidate);
+            _logger.LogInformation("Inspección SNI {Status}", enabled ? "activada" : "desactivada");
+            NotifyConfigChanged(CloneConfig(candidate), revokeDynamicIps: false);
         }
-        _logger.LogInformation("Inspección SNI {Status}", enabled ? "activada" : "desactivada");
-        NotifyConfigChanged(CurrentConfig, revokeDynamicIps: false);
     }
 
     /// <summary>
     /// Agrega un dominio a un paquete (por defecto "Personalizados").
-    ///   - Si el dominio es de un paquete de fabrica permitidor y el tutor lo habia quitado, se restituye ahi.
+    ///   - Si el dominio es de un paquete de fabrica permitidor ACTIVO y el tutor lo habia quitado, se restituye ahi.
+    ///   - Si solo estaba excluido en paquetes de fabrica desactivados, se agrega a "Personalizados" activo.
     ///   - Los paquetes de fabrica no reciben dominios nuevos: van a "Personalizados"
     ///     (si no, la sincronizacion de presets los moveria igual).
     ///   - Nunca se agrega ni restituye en un paquete de bloqueo (eso convertiria un bloqueo en permiso o viceversa).
@@ -265,41 +333,48 @@ public sealed class ConfigManager
             return false;
         }
 
-        string? addedTo = null;
-        lock (_lock)
+        lock (_mutationLock)
         {
-            // 1) ¿Es un dominio de fabrica de paquetes permitidores que el tutor habia quitado?
-            // Se restituye en TODOS los presets permitidores donde estuviera excluido (nunca en paquetes de bloqueo).
-            var restorePacks = _currentConfig.Packs.FindAll(p => p.BuiltIn && !p.Blocks &&
-                p.Excluded.Exists(d => string.Equals(DomainMatcher.Normalize(d), domain, StringComparison.Ordinal)));
+            var candidate = CloneCurrentConfig();
+            string addedTo;
+            bool changed = false;
+
+            // 1) ¿Es un dominio de fabrica de paquetes permitidores ACTIVOS que el tutor habia quitado?
+            var restorePacks = candidate.Packs.FindAll(p => p.BuiltIn && !p.Blocks && p.Enabled &&
+                p.Excluded.Exists(d => string.Equals(DomainMatcher.Normalize(d), domain, StringComparison.OrdinalIgnoreCase)));
             if (restorePacks.Count > 0)
             {
                 foreach (var restorePack in restorePacks)
                 {
-                    restorePack.Excluded.RemoveAll(d => string.Equals(DomainMatcher.Normalize(d), domain, StringComparison.Ordinal));
+                    restorePack.Excluded.RemoveAll(d => string.Equals(DomainMatcher.Normalize(d), domain, StringComparison.OrdinalIgnoreCase));
                 }
-                PresetSync.Apply(_currentConfig);   // lo vuelve a poner en su lugar dentro de cada paquete
-                SaveToDisk(_currentConfig);
-                RebuildPatternSnapshot();
+                PresetSync.Apply(candidate);
                 addedTo = string.Join(", ", restorePacks.Select(p => p.Name));
+                changed = true;
             }
             else
             {
                 string packName = string.IsNullOrWhiteSpace(targetPackName) ? Presets.CustomPackName : targetPackName.Trim();
-                var pack = _currentConfig.Packs.Find(p => string.Equals(p.Name, packName, StringComparison.OrdinalIgnoreCase));
+                // Priorizar paquetes personalizados (!BuiltIn && !Blocks) al resolver por nombre.
+                var pack = candidate.Packs.Find(p => !p.BuiltIn && !p.Blocks &&
+                    string.Equals(p.Name, packName, StringComparison.OrdinalIgnoreCase));
 
-                if (pack is not null && pack.Blocks)
+                if (pack is null)
                 {
-                    errorMessage = "No se puede agregar a un paquete de bloqueo.";
-                    _logger.LogWarning("No se agrega '{Domain}' al paquete de bloqueo '{Pack}'", domain, pack.Name);
-                    return false;
-                }
+                    var anyMatch = candidate.Packs.Find(p => string.Equals(p.Name, packName, StringComparison.OrdinalIgnoreCase));
+                    if (anyMatch is not null && anyMatch.Blocks)
+                    {
+                        errorMessage = "No se puede agregar a un paquete de bloqueo.";
+                        _logger.LogWarning("No se agrega '{Domain}' al paquete de bloqueo '{Pack}'", domain, anyMatch.Name);
+                        return false;
+                    }
 
-                if (pack is not null && pack.BuiltIn)
-                {
-                    packName = Presets.CustomPackName;
-                    pack = _currentConfig.Packs.Find(p => !p.BuiltIn && !p.Blocks &&
-                        string.Equals(p.Name, packName, StringComparison.OrdinalIgnoreCase));
+                    if (anyMatch is not null && anyMatch.BuiltIn)
+                    {
+                        packName = Presets.CustomPackName;
+                        pack = candidate.Packs.Find(p => !p.BuiltIn && !p.Blocks &&
+                            string.Equals(p.Name, packName, StringComparison.OrdinalIgnoreCase));
+                    }
                 }
 
                 if (pack is null)
@@ -308,25 +383,117 @@ public sealed class ConfigManager
                     {
                         Name = packName,
                         BuiltIn = false,
+                        Blocks = false,
                         Enabled = true,
                         Domains = new()
                     };
-                    _currentConfig.Packs.Add(pack);
+                    candidate.Packs.Add(pack);
+                    changed = true;
+                }
+                else if (!pack.Enabled)
+                {
+                    pack.Enabled = true;
+                    changed = true;
                 }
 
                 if (!pack.Domains.Exists(d => string.Equals(DomainMatcher.Normalize(d), domain, StringComparison.OrdinalIgnoreCase)))
                 {
                     pack.Domains.Add(domain);
-                    SaveToDisk(_currentConfig);
-                    RebuildPatternSnapshot();
+                    changed = true;
                 }
                 addedTo = pack.Name;
             }
+
+            if (changed)
+            {
+                try
+                {
+                    SaveToDisk(candidate);
+                }
+                catch (Exception ex)
+                {
+                    errorMessage = $"No se pudo guardar la configuración en disco: {ex.Message}";
+                    _logger.LogError(ex, "Fallo al guardar AddDomain('{Domain}') en disco; se descarta mutación.", domain);
+                    return false;
+                }
+
+                CommitCandidateNoNotify(candidate);
+                _logger.LogInformation("Dominio '{Domain}' agregado al paquete '{Pack}'", domain, addedTo);
+                NotifyConfigChanged(CloneConfig(candidate), revokeDynamicIps: false);
+            }
+            return true;
+        }
+    }
+
+    public bool AddBlockedDomain(string domain) => AddBlockedDomain(domain, out _);
+
+    /// <summary>
+    /// Agrega un dominio de forma atómica al paquete de bloqueos personalizados
+    /// (<see cref="DomainBackupText.CustomBlockedPackName"/>, con <c>Blocks = true</c>).
+    /// </summary>
+    public bool AddBlockedDomain(string domain, out string? errorMessage)
+    {
+        errorMessage = null;
+        domain = DomainMatcher.Normalize(domain);
+        if (!DomainMatcher.IsValidPattern(domain))
+        {
+            errorMessage = $"El patrón '{domain}' es inválido o demasiado amplio (no se permiten TLDs sueltos, sufijos públicos ni IPs).";
+            _logger.LogWarning("Dominio bloqueado rechazado por patron invalido: '{Domain}'", domain);
+            return false;
         }
 
-        _logger.LogInformation("Dominio '{Domain}' agregado al paquete '{Pack}'", domain, addedTo);
-        NotifyConfigChanged(CurrentConfig, revokeDynamicIps: false);
-        return true;
+        lock (_mutationLock)
+        {
+            var candidate = CloneCurrentConfig();
+            bool changed = false;
+
+            var blockPack = candidate.Packs.Find(p => !p.BuiltIn && p.Blocks &&
+                string.Equals(p.Name, DomainBackupText.CustomBlockedPackName, StringComparison.OrdinalIgnoreCase));
+
+            if (blockPack is null)
+            {
+                blockPack = new DomainPack
+                {
+                    Name = DomainBackupText.CustomBlockedPackName,
+                    BuiltIn = false,
+                    Blocks = true,
+                    Enabled = true,
+                    Domains = new()
+                };
+                candidate.Packs.Add(blockPack);
+                changed = true;
+            }
+            else if (!blockPack.Enabled)
+            {
+                blockPack.Enabled = true;
+                changed = true;
+            }
+
+            if (!blockPack.Domains.Exists(d => string.Equals(DomainMatcher.Normalize(d), domain, StringComparison.OrdinalIgnoreCase)))
+            {
+                blockPack.Domains.Add(domain);
+                changed = true;
+            }
+
+            if (changed)
+            {
+                try
+                {
+                    SaveToDisk(candidate);
+                }
+                catch (Exception ex)
+                {
+                    errorMessage = $"No se pudo guardar la configuración en disco: {ex.Message}";
+                    _logger.LogError(ex, "Fallo al guardar AddBlockedDomain('{Domain}') en disco; se descarta mutación.", domain);
+                    return false;
+                }
+
+                CommitCandidateNoNotify(candidate);
+                _logger.LogInformation("Dominio '{Domain}' agregado a bloqueos personalizados '{Pack}'", domain, blockPack.Name);
+                NotifyConfigChanged(CloneConfig(candidate), revokeDynamicIps: true);
+            }
+            return true;
+        }
     }
 
     /// <summary>
@@ -338,10 +505,12 @@ public sealed class ConfigManager
         domain = DomainMatcher.Normalize(domain);
         if (string.IsNullOrWhiteSpace(domain)) return false;
 
-        bool removedAny = false;
-        lock (_lock)
+        lock (_mutationLock)
         {
-            foreach (var pack in _currentConfig.Packs)
+            var candidate = CloneCurrentConfig();
+            bool removedAny = false;
+
+            foreach (var pack in candidate.Packs)
             {
                 int removed = pack.Domains.RemoveAll(d => string.Equals(DomainMatcher.Normalize(d), domain, StringComparison.OrdinalIgnoreCase));
                 if (removed == 0) continue;
@@ -353,19 +522,14 @@ public sealed class ConfigManager
                 }
             }
 
-            if (removedAny)
-            {
-                SaveToDisk(_currentConfig);
-                RebuildPatternSnapshot();
-                _logger.LogInformation("Dominio '{Domain}' eliminado de la lista blanca", domain);
-            }
-        }
+            if (!removedAny) return false;
 
-        if (removedAny)
-        {
-            NotifyConfigChanged(CurrentConfig, revokeDynamicIps: true);
+            SaveToDisk(candidate);
+            CommitCandidateNoNotify(candidate);
+            _logger.LogInformation("Dominio '{Domain}' eliminado de la lista blanca", domain);
+            NotifyConfigChanged(CloneConfig(candidate), revokeDynamicIps: true);
+            return true;
         }
-        return removedAny;
     }
 
     /// <summary>Recalcula el snapshot inmutable de patrones. Debe llamarse con _lock tomado.</summary>
@@ -378,12 +542,19 @@ public sealed class ConfigManager
 
     private WhitelistConfig LoadOrCreateDefault()
     {
+        bool hadExistingConfig = File.Exists(_configPath);
         try
         {
-            if (File.Exists(_configPath))
+            if (hadExistingConfig)
             {
                 string json = File.ReadAllText(_configPath);
-                var loaded = WhitelistConfig.FromJson(json);
+                if (string.IsNullOrWhiteSpace(json))
+                {
+                    throw new JsonException("El archivo de configuración está vacío.");
+                }
+
+                var loaded = JsonSerializer.Deserialize<WhitelistConfig>(json)
+                    ?? throw new JsonException("El archivo de configuración deserializó en null.");
 
                 // Migracion / actualizacion de paquetes de fabrica (idempotente).
                 if (PresetSync.Apply(loaded))
@@ -407,7 +578,16 @@ public sealed class ConfigManager
         }
         catch (Exception ex)
         {
-            _logger.LogError(ex, "Error al leer configuracion en {Path}. Usando valores predeterminados.", _configPath);
+            _logger.LogError(ex, "Error al leer configuracion en {Path}. Intentando respaldo/valores predeterminados.", _configPath);
+            if (hadExistingConfig)
+            {
+                PreserveCorruptConfigFile();
+                var recovered = TryRecoverFromBackupText();
+                if (recovered != null)
+                {
+                    return recovered;
+                }
+            }
         }
 
         var defaultConfig = Presets.DefaultConfig();
@@ -423,6 +603,60 @@ public sealed class ConfigManager
         return defaultConfig;
     }
 
+    private void PreserveCorruptConfigFile()
+    {
+        try
+        {
+            if (!File.Exists(_configPath)) return;
+            string ts = DateTimeOffset.UtcNow.ToString("yyyyMMddHHmmss");
+            string corruptPath = $"{_configPath}.corrupt.{ts}";
+            if (File.Exists(corruptPath))
+            {
+                corruptPath = $"{_configPath}.corrupt.{ts}.{DateTimeOffset.UtcNow:fff}";
+            }
+            File.Copy(_configPath, corruptPath, overwrite: true);
+            _logger.LogWarning("Copia del archivo de configuración corrupto preservada en {Path}", corruptPath);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "No se pudo copiar el archivo de configuración corrupto en {Path}", _configPath);
+        }
+    }
+
+    private WhitelistConfig? TryRecoverFromBackupText()
+    {
+        try
+        {
+            if (!File.Exists(_backupTextPath)) return null;
+            string text = File.ReadAllText(_backupTextPath, Encoding.UTF8);
+            var imported = DomainBackupText.Import(text);
+            if (!imported.Success || imported.Config == null)
+            {
+                _logger.LogWarning("No se pudo recuperar desde respaldo de texto {Path}: {Err}", _backupTextPath, imported.ErrorMessage);
+                return null;
+            }
+
+            PresetSync.Apply(imported.Config);
+            try
+            {
+                SaveToDisk(imported.Config);
+            }
+            catch (Exception ex)
+            {
+                _logger.LogWarning(ex, "No se pudo guardar la configuración recuperada desde respaldo en {Path}", _configPath);
+            }
+
+            _logger.LogWarning("Configuración recuperada automáticamente desde {BackupPath} ({Allow} permitidos, {Block} bloqueados).",
+                _backupTextPath, imported.AppliedAllowPatternsCount, imported.AppliedBlockPatternsCount);
+            return imported.Config;
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "Error recuperando configuración desde {Path}", _backupTextPath);
+            return null;
+        }
+    }
+
     private void SaveToDisk(WhitelistConfig config)
     {
         string? dir = Path.GetDirectoryName(_configPath);
@@ -433,10 +667,26 @@ public sealed class ConfigManager
 
         string tempFile = _configPath + ".tmp";
         string json = config.ToJson();
-        File.WriteAllText(tempFile, json);
-        File.Move(tempFile, _configPath, overwrite: true);
+        WriteAllTextAtomicWriteThrough(tempFile, _configPath, json);
 
         SaveBackupTextBestEffort(config);
+    }
+
+    private static void WriteAllTextAtomicWriteThrough(string tempFile, string targetFile, string content)
+    {
+        byte[] bytes = new UTF8Encoding(encoderShouldEmitUTF8Identifier: false).GetBytes(content);
+        using (var fs = new FileStream(
+            tempFile,
+            FileMode.Create,
+            FileAccess.Write,
+            FileShare.None,
+            bufferSize: 4096,
+            FileOptions.WriteThrough))
+        {
+            fs.Write(bytes, 0, bytes.Length);
+            fs.Flush(flushToDisk: true);
+        }
+        File.Move(tempFile, targetFile, overwrite: true);
     }
 
     private void SaveBackupTextBestEffort(WhitelistConfig config)
@@ -450,8 +700,7 @@ public sealed class ConfigManager
             }
             string tempBackup = _backupTextPath + ".tmp";
             string text = DomainBackupText.Export(config);
-            File.WriteAllText(tempBackup, text, new UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
-            File.Move(tempBackup, _backupTextPath, overwrite: true);
+            WriteAllTextAtomicWriteThrough(tempBackup, _backupTextPath, text);
         }
         catch (Exception ex)
         {

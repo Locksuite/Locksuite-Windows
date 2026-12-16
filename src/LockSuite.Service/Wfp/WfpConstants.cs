@@ -47,6 +47,10 @@ public static class WfpConstants
     public const uint FWP_MATCH_FLAGS_ANY_SET = 7;
     public const uint FWP_MATCH_FLAGS_NONE_SET = 8;
 
+    // Tipos de enumeración de filtros (FWP_FILTER_ENUM_TYPE en fwptypes.h)
+    public const uint FWP_FILTER_ENUM_FULLY_CONTAINED = 0;
+    public const uint FWP_FILTER_ENUM_OVERLAPPING = 1;
+
     // Flags de condición
     public const uint FWP_CONDITION_FLAG_IS_LOOPBACK = 0x00000001;
 

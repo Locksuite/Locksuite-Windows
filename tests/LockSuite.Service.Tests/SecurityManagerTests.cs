@@ -1,5 +1,7 @@
 using System;
+using System.Collections.Generic;
 using System.IO;
+using System.Threading.Tasks;
 using LockSuite.Service.Security;
 using Microsoft.Extensions.Logging.Abstractions;
 using Xunit;
@@ -208,8 +210,95 @@ public class SecurityManagerTests : IDisposable
         var manager = new SecurityManager(NullLogger<SecurityManager>.Instance, _tempAuthFile);
 
         Assert.False(manager.IsPasswordSet());
+        Assert.Equal(AuthResult.NotInitialized, manager.Authenticate("Cualquiera", out _));
         Assert.True(manager.SetInitialPassword("ClaveNueva123"));
         Assert.True(manager.IsPasswordSet());
         Assert.Equal(AuthResult.Success, manager.Authenticate("ClaveNueva123", out _));
+    }
+
+    [Fact]
+    public async Task ValidateSession_ConcurrentWithRevokeAndChangePassword_NeverResurrectsToken()
+    {
+        var manager = new SecurityManager(NullLogger<SecurityManager>.Instance, _tempAuthFile);
+        manager.SetInitialPassword("ClaveSegura123");
+
+        Assert.Equal(AuthResult.Success, manager.Authenticate("ClaveSegura123", out string? token));
+        Assert.NotNull(token);
+
+        var validateTasks = new Task[8];
+        for (int i = 0; i < validateTasks.Length; i++)
+        {
+            validateTasks[i] = Task.Run(() =>
+            {
+                for (int j = 0; j < 200; j++)
+                {
+                    manager.ValidateSession(token);
+                }
+            });
+        }
+
+        await Task.Delay(5);
+        manager.RevokeSession(token!);
+        await Task.WhenAll(validateTasks);
+
+        Assert.False(manager.ValidateSession(token));
+
+        Assert.Equal(AuthResult.Success, manager.Authenticate("ClaveSegura123", out string? token2));
+        Assert.True(manager.ChangePassword("ClaveSegura123", "ClaveNueva456!"));
+        Assert.False(manager.ValidateSession(token2));
+    }
+
+    [Fact]
+    public void BackwardNtpJump_CapsLockoutAndSessionDuration()
+    {
+        var now = new DateTimeOffset(2026, 6, 1, 12, 0, 0, TimeSpan.Zero);
+        var manager = new SecurityManager(NullLogger<SecurityManager>.Instance, _tempAuthFile, () => now);
+        manager.SetInitialPassword("Correcto123");
+
+        // Emitir sesión a las 12:00 (expira 12:15) y simular salto NTP hacia atrás a las 08:00
+        Assert.Equal(AuthResult.Success, manager.Authenticate("Correcto123", out string? token));
+        now = now.AddHours(-4); // 08:00
+        Assert.True(manager.ValidateSession(token));
+
+        // 16 minutos después (08:16) la sesión debe expirar, no durar 4 horas
+        now = now.AddMinutes(16);
+        Assert.False(manager.ValidateSession(token));
+
+        // Activar lockout de 60s y simular salto NTP hacia atrás de 3 horas
+        for (int i = 0; i < 5; i++)
+        {
+            Assert.Equal(AuthResult.InvalidPassword, manager.Authenticate("Incorrecto", out _));
+        }
+        Assert.Equal(AuthResult.LockedOut, manager.Authenticate("Correcto123", out _));
+
+        now = now.AddHours(-3);
+        Assert.Equal(AuthResult.LockedOut, manager.Authenticate("Correcto123", out _));
+
+        // Tras 65s desde el salto, el lockout debe vencer (no quedar bloqueado 3 horas)
+        now = now.AddSeconds(65);
+        Assert.Equal(AuthResult.Success, manager.Authenticate("Correcto123", out _));
+    }
+
+    [Fact]
+    public void Authenticate_CapsActiveSessionsAt32_EvictingOldest()
+    {
+        var now = new DateTimeOffset(2026, 6, 1, 12, 0, 0, TimeSpan.Zero);
+        var manager = new SecurityManager(NullLogger<SecurityManager>.Instance, _tempAuthFile, () => now);
+        manager.SetInitialPassword("Correcto123");
+
+        var tokens = new List<string>();
+        for (int i = 0; i < 35; i++)
+        {
+            now = now.AddSeconds(1);
+            Assert.Equal(AuthResult.Success, manager.Authenticate("Correcto123", out string? t));
+            tokens.Add(t!);
+        }
+
+        // Las primeras 3 sesiones debieron ser evictadas; las últimas 32 siguen válidas
+        Assert.False(manager.ValidateSession(tokens[0]));
+        Assert.False(manager.ValidateSession(tokens[1]));
+        Assert.False(manager.ValidateSession(tokens[2]));
+        Assert.True(manager.ValidateSession(tokens[3]));
+        Assert.True(manager.ValidateSession(tokens[^1]));
     }
 }

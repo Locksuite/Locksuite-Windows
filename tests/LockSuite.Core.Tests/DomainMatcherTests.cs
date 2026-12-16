@@ -157,12 +157,112 @@ public class DomainMatcherTests
     [InlineData("telecentro.net.ar", "telecentro.net.ar")]
     [InlineData("sucursalvirtual.telecentro.com.ar", "telecentro.com.ar")]
     [InlineData("a.b.example.com", "example.com")]
+    [InlineData("minedu.gob.bo", "minedu.gob.bo")]
+    [InlineData("www.registro.go.cr", "registro.go.cr")]
     [InlineData("net.ar", null)]
     [InlineData("com.ar", null)]
+    [InlineData("gob.bo", null)]
+    [InlineData("go.cr", null)]
     [InlineData("192.168.1.1", null)]
     [InlineData("localhost", null)]
     public void GetRegistrableDomain_RespectsPublicSuffixes(string host, string? expected)
     {
         Assert.Equal(expected, DomainMatcher.GetRegistrableDomain(host));
+    }
+
+    [Theory]
+    [InlineData("WWW.Google.COM...", "www.google.com")]
+    [InlineData("bücher.com", "xn--bcher-kva.com")]
+    [InlineData("BÜCHER.COM..", "xn--bcher-kva.com")]
+    [InlineData("=bücher.com", "=xn--bcher-kva.com")]
+    [InlineData(".bücher.com", ".xn--bcher-kva.com")]
+    [InlineData("*.bücher.com", "*.xn--bcher-kva.com")]
+    [InlineData("lh*.bücher.com", "lh*.xn--bcher-kva.com")]
+    public void Normalize_TrimsMultipleDots_AndNormalizesIdnPreservingPrefixes(string input, string expected)
+    {
+        Assert.Equal(expected, DomainMatcher.Normalize(input));
+    }
+
+    [Fact]
+    public void Normalize_InvalidIdn_DoesNotThrow()
+    {
+        var result = DomainMatcher.Normalize("bad\uD800.com");
+        Assert.False(DomainMatcher.IsValidPattern(result));
+    }
+
+    [Theory]
+    [InlineData("bücher.com", true)]
+    [InlineData("=bücher.com", true)]
+    [InlineData("*.bücher.com", true)]
+    [InlineData("bü*.example.com", false)]
+    [InlineData("example.com..", false)]
+    [InlineData("a..b.com", false)]
+    [InlineData("..example.com", false)]
+    [InlineData("gob.bo", false)]
+    [InlineData("edu.bo", false)]
+    [InlineData("org.bo", false)]
+    [InlineData("gob.ec", false)]
+    [InlineData("edu.ec", false)]
+    [InlineData("org.ec", false)]
+    [InlineData("gob.pa", false)]
+    [InlineData("gob.do", false)]
+    [InlineData("gob.gt", false)]
+    [InlineData("gob.sv", false)]
+    [InlineData("gob.hn", false)]
+    [InlineData("gob.ni", false)]
+    [InlineData("go.cr", false)]
+    [InlineData("gob.ve", false)]
+    [InlineData("edu.ve", false)]
+    [InlineData("org.ve", false)]
+    [InlineData("gob.py", false)]
+    [InlineData("a*.gob.bo", false)]
+    [InlineData("a*.go.cr", false)]
+    public void IsValidPattern_IdnTrailingDotsAndNewPublicSuffixes(string pattern, bool expected)
+    {
+        Assert.Equal(expected, DomainMatcher.IsValidPattern(pattern));
+    }
+
+    [Fact]
+    public void IsValidPattern_RejectsOver63BytePunycodeLabel()
+    {
+        string ok63Ascii = new string('a', 63) + ".com";
+        string tooLongAscii = new string('a', 64) + ".com";
+        string ok63Unicode = new string('ü', 57) + ".com";     // xn--tda + 56 'a's = 63 bytes
+        string tooLongUnicode = new string('ü', 60) + ".com"; // xn--tda + 59 'a's = 66 bytes > 63
+        Assert.True(DomainMatcher.IsValidPattern(ok63Ascii));
+        Assert.False(DomainMatcher.IsValidPattern(tooLongAscii));
+        Assert.True(DomainMatcher.IsValidPattern(ok63Unicode));
+        Assert.False(DomainMatcher.IsValidPattern(tooLongUnicode));
+    }
+
+    [Fact]
+    public void PatternMatches_DotPrefixWithWildcard_ReturnsFalseConsistently()
+    {
+        Assert.False(DomainMatcher.IsValidPattern(".lh*.google.com"));
+        Assert.False(DomainMatcher.PatternMatches(".lh*.google.com", "lh3.google.com"));
+        Assert.True(DomainMatcher.PatternMatches("bücher.com", "xn--bcher-kva.com"));
+        Assert.True(DomainMatcher.PatternMatches("*.bücher.com", "sub.xn--bcher-kva.com"));
+    }
+
+    [Fact]
+    public void WhitelistConfig_FlattenNormalizesPatterns()
+    {
+        var cfg = new WhitelistConfig
+        {
+            Packs =
+            {
+                new DomainPack
+                {
+                    Name = "Custom",
+                    Enabled = true,
+                    Domains = { "Example.COM...", "bücher.com", "xn--bcher-kva.com." }
+                }
+            }
+        };
+
+        var active = cfg.ActivePatterns();
+        Assert.Contains("example.com", active);
+        Assert.Contains("xn--bcher-kva.com", active);
+        Assert.Equal(2, active.Count);
     }
 }

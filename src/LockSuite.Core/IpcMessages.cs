@@ -8,7 +8,7 @@ namespace LockSuite.Core;
 public static class IpcConstants
 {
     public const string PipeName = "LockSuiteServicePipe";
-    public const int MaxRequestLineChars = 262_144;
+    public const int MaxRequestLineChars = 524_288;
 }
 
 public sealed class IpcRequest
@@ -111,6 +111,33 @@ public sealed class ServiceStatusDto
 
     [JsonPropertyName("serviceVersion")]
     public string? ServiceVersion { get; set; }
+
+    [JsonPropertyName("updateStatus")]
+    public UpdateStatusDto? UpdateStatus { get; set; }
+}
+
+public sealed class UpdateStatusDto
+{
+    [JsonPropertyName("state")]
+    public string State { get; set; } = "Idle"; // Idle, Checking, UpToDate, Available, Downloading, Verifying, Installing, Failed
+
+    [JsonPropertyName("currentVersion")]
+    public string CurrentVersion { get; set; } = "";
+
+    [JsonPropertyName("availableVersion")]
+    public string? AvailableVersion { get; set; }
+
+    [JsonPropertyName("downloadPercent")]
+    public int? DownloadPercent { get; set; }
+
+    [JsonPropertyName("lastCheckUtc")]
+    public DateTimeOffset? LastCheckUtc { get; set; }
+
+    [JsonPropertyName("lastError")]
+    public string? LastError { get; set; }
+
+    [JsonPropertyName("canRetryNow")]
+    public bool CanRetryNow { get; set; } = true;
 }
 
 public sealed class StartCaptivePortalResultDto

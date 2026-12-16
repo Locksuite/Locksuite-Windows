@@ -74,13 +74,39 @@ public static class PresetSync
             changed |= SyncPack(cfg, pack, def);
         }
 
-        // 5) Paquetes del tutor con el mismo nombre que un preset: se renombran
-        //    (los comandos de la interfaz identifican los paquetes por nombre).
+        // 5) Normalizar paquetes custom (Id null o ausente en el catálogo) y evitar colisiones de nombres
+        foreach (var p in cfg.Packs)
+        {
+            if (p.Id is null || Presets.Find(p.Id) is null)
+            {
+                if (p.Id is not null) { p.Id = null; changed = true; }
+                if (p.BuiltIn) { p.BuiltIn = false; changed = true; }
+                if (p.Excluded.Count > 0) { p.Excluded.Clear(); changed = true; }
+            }
+        }
+
+        // Paquetes del tutor con el mismo nombre que un preset: se renombran
+        // (los comandos de la interfaz identifican los paquetes por nombre).
         foreach (var def in Presets.Catalog)
         {
             foreach (var p in cfg.Packs.Where(p => p.Id is null && SameName(p.Name, def.Name)).ToList())
             {
                 p.Name = UniqueName(cfg, def.Name + " (personalizado)");
+                changed = true;
+            }
+        }
+
+        // Desambiguar colisiones de nombres entre paquetes custom con el mismo Blocks.
+        var seenCustomNames = new HashSet<(string Name, bool Blocks)>(CustomPackKeyComparer.Instance);
+        foreach (var p in cfg.Packs.Where(p => p.Id is null))
+        {
+            string trimmed = p.Name.Trim();
+            var key = (trimmed, p.Blocks);
+            if (!seenCustomNames.Add(key))
+            {
+                string baseName = string.IsNullOrEmpty(trimmed) ? Presets.CustomPackName : trimmed;
+                p.Name = UniqueName(cfg, baseName);
+                seenCustomNames.Add((p.Name, p.Blocks));
                 changed = true;
             }
         }
@@ -249,4 +275,15 @@ public static class PresetSync
         => string.Equals(a?.Trim(), b?.Trim(), StringComparison.OrdinalIgnoreCase);
 
     private static string Norm(string? d) => DomainMatcher.Normalize(d);
+
+    private sealed class CustomPackKeyComparer : IEqualityComparer<(string Name, bool Blocks)>
+    {
+        public static readonly CustomPackKeyComparer Instance = new();
+
+        public bool Equals((string Name, bool Blocks) x, (string Name, bool Blocks) y)
+            => x.Blocks == y.Blocks && string.Equals(x.Name, y.Name, StringComparison.OrdinalIgnoreCase);
+
+        public int GetHashCode((string Name, bool Blocks) obj)
+            => HashCode.Combine(StringComparer.OrdinalIgnoreCase.GetHashCode(obj.Name), obj.Blocks);
+    }
 }

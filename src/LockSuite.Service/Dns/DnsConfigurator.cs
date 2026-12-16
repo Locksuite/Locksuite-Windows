@@ -21,8 +21,12 @@ public sealed class DnsConfigurator
     private const int PowerShellTimeoutMs = 25_000;
     private readonly ILogger<DnsConfigurator> _logger;
     private readonly object _nrptLock = new();
+    private readonly object _psLock = new();
     private volatile bool _nrptApplied;
     private volatile bool _shuttingDown;
+    private volatile bool _captivePortalSuspended;
+    private volatile bool _nrptRemovedDuringShutdown;
+    private Process? _activePowerShell;
 
     public bool IsNrptApplied => _nrptApplied;
 
@@ -31,10 +35,36 @@ public sealed class DnsConfigurator
         _logger = logger;
     }
 
-    /// <summary>Evita que una aplicación de NRPT pendiente reaparezca durante el apagado.</summary>
+    /// <summary>Suspende o reanuda la aplicación de NRPT durante la ventana de portal cautivo.</summary>
+    public void SetCaptivePortalSuspended(bool suspended)
+    {
+        lock (_nrptLock)
+        {
+            _captivePortalSuspended = suspended;
+        }
+    }
+
+    /// <summary>Evita que una aplicación de NRPT pendiente reaparezca durante el apagado y mata PowerShell en curso.</summary>
     public void BeginShutdown()
     {
         _shuttingDown = true;
+        lock (_psLock)
+        {
+            if (_activePowerShell != null)
+            {
+                try
+                {
+                    if (!_activePowerShell.HasExited)
+                    {
+                        _activePowerShell.Kill(entireProcessTree: true);
+                    }
+                }
+                catch
+                {
+                    // best-effort
+                }
+            }
+        }
     }
 
     /// <summary>
@@ -48,7 +78,7 @@ public sealed class DnsConfigurator
 
         lock (_nrptLock)
         {
-            if (_shuttingDown) return false;
+            if (_shuttingDown || _captivePortalSuspended) return false;
 
             try
             {
@@ -56,8 +86,14 @@ public sealed class DnsConfigurator
                     "Get-DnsClientNrptRule | Where-Object { $_.Comment -eq 'LockSuiteDNS' } | Remove-DnsClientNrptRule -Force -ErrorAction SilentlyContinue; " +
                     "Add-DnsClientNrptRule -Namespace '.' -NameServers '127.0.0.1' -Comment 'LockSuiteDNS' -ErrorAction Stop";
 
-                int exit = RunPowerShell(psCommand, out string err);
+                int exit = RunPowerShell(psCommand, out string err, abortOnShutdown: true);
                 if (_shuttingDown)
+                {
+                    RemoveNrptCoreNoLock();
+                    return false;
+                }
+
+                if (_captivePortalSuspended)
                 {
                     RemoveNrptCoreNoLock();
                     return false;
@@ -115,14 +151,22 @@ public sealed class DnsConfigurator
         }
     }
 
+    internal readonly record struct InterfaceDnsCandidate(
+        string Name,
+        string Description,
+        NetworkInterfaceType InterfaceType,
+        bool IsUp,
+        bool HasGateway,
+        IReadOnlyList<IPAddress> DnsAddresses);
+
     /// <summary>
     /// Captura los servidores DNS actualmente configurados en las interfaces de red activas
-    /// (antes de aplicar la regla NRPT), excluyendo loopback, comodines y site-local IPv6 (fec0::/10).
+    /// (antes de aplicar la regla NRPT), ignorando interfaces virtuales conocidas y priorizando
+    /// adaptadores físicos con puerta de enlace.
     /// </summary>
     public IReadOnlyList<IPAddress> CaptureCurrentDnsServers()
     {
-        var result = new List<IPAddress>();
-        var seen = new HashSet<IPAddress>();
+        var candidates = new List<InterfaceDnsCandidate>();
 
         try
         {
@@ -144,14 +188,43 @@ public sealed class DnsConfigurator
                     continue;
                 }
 
-                foreach (var dns in props.DnsAddresses)
+                bool hasGateway = false;
+                try
                 {
-                    if (IsExcludedDnsAddress(dns)) continue;
-                    if (seen.Add(dns))
+                    foreach (var gw in props.GatewayAddresses)
                     {
-                        result.Add(dns);
+                        if (gw?.Address != null && !IsExcludedDnsAddress(gw.Address))
+                        {
+                            hasGateway = true;
+                            break;
+                        }
                     }
                 }
+                catch
+                {
+                    // best-effort
+                }
+
+                var dnsList = new List<IPAddress>();
+                try
+                {
+                    foreach (var dns in props.DnsAddresses)
+                    {
+                        if (dns != null) dnsList.Add(dns);
+                    }
+                }
+                catch
+                {
+                    continue;
+                }
+
+                candidates.Add(new InterfaceDnsCandidate(
+                    nic.Name ?? string.Empty,
+                    nic.Description ?? string.Empty,
+                    nic.NetworkInterfaceType,
+                    true,
+                    hasGateway,
+                    dnsList));
             }
         }
         catch (Exception ex)
@@ -159,7 +232,79 @@ public sealed class DnsConfigurator
             _logger.LogWarning(ex, "No se pudieron capturar los servidores DNS del adaptador.");
         }
 
-        return result;
+        return SelectDnsServers(candidates);
+    }
+
+    internal static IReadOnlyList<IPAddress> SelectDnsServers(IEnumerable<InterfaceDnsCandidate> candidates)
+    {
+        var physicalWithGateway = new List<IPAddress>();
+        var physicalWithoutGateway = new List<IPAddress>();
+        var fallbackVirtualWithGateway = new List<IPAddress>();
+
+        var seenTier1 = new HashSet<IPAddress>();
+        var seenTier2 = new HashSet<IPAddress>();
+        var seenTier3 = new HashSet<IPAddress>();
+
+        foreach (var nic in candidates)
+        {
+            if (!nic.IsUp || nic.InterfaceType == NetworkInterfaceType.Loopback)
+                continue;
+
+            bool isVirtual = IsVirtualInterface(nic.Name, nic.Description, out bool isAlwaysIgnoredVirtual);
+            if (isAlwaysIgnoredVirtual)
+                continue;
+
+            foreach (var dns in nic.DnsAddresses)
+            {
+                if (dns == null || IsExcludedDnsAddress(dns)) continue;
+
+                if (!isVirtual && nic.HasGateway)
+                {
+                    if (seenTier1.Add(dns)) physicalWithGateway.Add(dns);
+                }
+                else if (!isVirtual)
+                {
+                    if (seenTier2.Add(dns)) physicalWithoutGateway.Add(dns);
+                }
+                else if (nic.HasGateway)
+                {
+                    if (seenTier3.Add(dns)) fallbackVirtualWithGateway.Add(dns);
+                }
+            }
+        }
+
+        if (physicalWithGateway.Count > 0) return physicalWithGateway;
+        if (physicalWithoutGateway.Count > 0) return physicalWithoutGateway;
+        return fallbackVirtualWithGateway;
+    }
+
+    internal static bool IsVirtualInterface(string name, string description, out bool alwaysIgnore)
+    {
+        alwaysIgnore = false;
+        string n = name ?? string.Empty;
+        string d = description ?? string.Empty;
+
+        if (n.Contains("vEthernet", StringComparison.OrdinalIgnoreCase) ||
+            d.Contains("vEthernet", StringComparison.OrdinalIgnoreCase) ||
+            n.Contains("WSL", StringComparison.OrdinalIgnoreCase) ||
+            d.Contains("WSL", StringComparison.OrdinalIgnoreCase) ||
+            n.Contains("Docker", StringComparison.OrdinalIgnoreCase) ||
+            d.Contains("Docker", StringComparison.OrdinalIgnoreCase) ||
+            n.Contains("Loopback", StringComparison.OrdinalIgnoreCase) ||
+            d.Contains("Loopback", StringComparison.OrdinalIgnoreCase) ||
+            d.Contains("Hyper-V Virtual", StringComparison.OrdinalIgnoreCase))
+        {
+            alwaysIgnore = true;
+            return true;
+        }
+
+        if (n.Contains("Hyper-V", StringComparison.OrdinalIgnoreCase) ||
+            d.Contains("Hyper-V", StringComparison.OrdinalIgnoreCase))
+        {
+            return true;
+        }
+
+        return false;
     }
 
     private static bool IsExcludedDnsAddress(IPAddress ip)
@@ -186,28 +331,44 @@ public sealed class DnsConfigurator
     }
 
     /// <summary>Remueve la regla NRPT de LockSuite si fue aplicada.</summary>
-    public void RemoveNrptRedirect()
+    public bool RemoveNrptRedirect()
     {
-        if (!RuntimeInformation.IsOSPlatform(OSPlatform.Windows)) return;
+        if (!RuntimeInformation.IsOSPlatform(OSPlatform.Windows)) return false;
 
         lock (_nrptLock)
         {
-            RemoveNrptCoreNoLock();
+            if (_shuttingDown && _nrptRemovedDuringShutdown && !_nrptApplied)
+            {
+                return true;
+            }
+            return RemoveNrptCoreNoLock();
         }
     }
 
-    private void RemoveNrptCoreNoLock()
+    private bool RemoveNrptCoreNoLock()
     {
         try
         {
             string psCommand = "Get-DnsClientNrptRule | Where-Object { $_.Comment -eq 'LockSuiteDNS' } | Remove-DnsClientNrptRule -Force -ErrorAction SilentlyContinue";
-            RunPowerShell(psCommand, out _);
-            _nrptApplied = false;
-            _logger.LogInformation("Regla NRPT de LockSuite removida");
+            int exit = RunPowerShell(psCommand, out string err, abortOnShutdown: false);
+            if (exit == 0)
+            {
+                _nrptApplied = false;
+                if (_shuttingDown)
+                {
+                    _nrptRemovedDuringShutdown = true;
+                }
+                _logger.LogInformation("Regla NRPT de LockSuite removida");
+                return true;
+            }
+
+            _logger.LogWarning("Fallo al remover regla NRPT (ExitCode: {Code}): {Error}", exit, err);
+            return false;
         }
         catch (Exception ex)
         {
             _logger.LogWarning(ex, "Error al remover regla NRPT");
+            return false;
         }
     }
 
@@ -226,7 +387,7 @@ public sealed class DnsConfigurator
         return Path.GetFileName(relativePath);
     }
 
-    private static int RunPowerShell(string command, out string stderr)
+    private int RunPowerShell(string command, out string stderr, bool abortOnShutdown)
     {
         stderr = string.Empty;
         var psi = new ProcessStartInfo
@@ -242,18 +403,42 @@ public sealed class DnsConfigurator
         using var process = Process.Start(psi);
         if (process == null) return -1;
 
-        var outTask = process.StandardOutput.ReadToEndAsync();
-        var errTask = process.StandardError.ReadToEndAsync();
-
-        if (!process.WaitForExit(PowerShellTimeoutMs))
+        lock (_psLock)
         {
-            try { process.Kill(true); } catch { /* best-effort */ }
-            stderr = "timeout";
-            return -1;
+            if (abortOnShutdown && _shuttingDown)
+            {
+                try { process.Kill(true); } catch { }
+                stderr = "shutdown";
+                return -1;
+            }
+            _activePowerShell = process;
         }
 
-        Task.WhenAll(outTask, errTask).Wait(1000);
-        stderr = errTask.IsCompletedSuccessfully ? errTask.Result : string.Empty;
-        return process.ExitCode;
+        try
+        {
+            var outTask = process.StandardOutput.ReadToEndAsync();
+            var errTask = process.StandardError.ReadToEndAsync();
+
+            if (!process.WaitForExit(PowerShellTimeoutMs))
+            {
+                try { process.Kill(true); } catch { /* best-effort */ }
+                stderr = "timeout";
+                return -1;
+            }
+
+            Task.WhenAll(outTask, errTask).Wait(1000);
+            stderr = errTask.IsCompletedSuccessfully ? errTask.Result : string.Empty;
+            return process.ExitCode;
+        }
+        finally
+        {
+            lock (_psLock)
+            {
+                if (ReferenceEquals(_activePowerShell, process))
+                {
+                    _activePowerShell = null;
+                }
+            }
+        }
     }
 }

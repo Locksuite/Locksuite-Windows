@@ -521,6 +521,28 @@ public static class Presets
         "appsgenaiserver-pa.clients6.google.com",  // Gemini dentro de Gmail, Documentos y Drive
         // Promociones de otros productos de Google dentro de las apps ("Proba Gemini", etc.)
         "ogads-pa.clients6.google.com",
+        // Defensa en profundidad: YouTube, storage público, GIFs y miniaturas de búsqueda
+        // (SIN bloquear accounts.youtube.com, ssl.gstatic.com, www.gstatic.com ni fonts.gstatic.com)
+        "youtubei.googleapis.com",
+        "youtube.googleapis.com",
+        "firebasestorage.googleapis.com",
+        "tenor.googleapis.com",
+        "encrypted-tbn*.gstatic.com",
+        "t0.gstatic.com",
+        "t1.gstatic.com",
+        "t2.gstatic.com",
+        "t3.gstatic.com",
+        "play-lh.googleusercontent.com",
+        "yt3.googleusercontent.com",
+        "blogger.googleusercontent.com",
+        "=youtube.com",
+        "www.youtube.com",
+        "m.youtube.com",
+        "youtu.be",
+        "googlevideo.com",
+        "i.ytimg.com",
+        "yt3.ggpht.com",
+        "youtube-nocookie.com",
     };
 
     private static readonly string[] ProgDomains =
@@ -1118,15 +1140,81 @@ public static class Presets
             new[] { "mitmachim.top", "*.mitmachim.top", "prog.co.il", "*.prog.co.il" }),
     };
 
+    private static readonly string[] BroadKosherForbiddenProbes =
+    {
+        "googleapis.com",
+        "gstatic.com",
+        "googleusercontent.com",
+        "youtube.com",
+        "youtu.be",
+        "googlevideo.com",
+        "rr1.googlevideo.com",
+        "encrypted-tbn0.gstatic.com",
+        "youtubei.googleapis.com",
+        "play-lh.googleusercontent.com",
+        "translate.goog",
+        "example-com.translate.goog",
+        "play.google.com",
+        "aistudio.google.com",
+        "notebooklm.google.com"
+    };
+
     /// <summary>
     /// Hosts que el bloqueo fijo protege; sirven para avisarle al tutor si un patron que
     /// quiere agregar los abarcaria (p. ej. "google.com").
     /// </summary>
-    public static IReadOnlyList<string> KosherProbeHosts { get; } = new[]
+    public static IReadOnlyList<string> KosherProbeHosts { get; } = BuildKosherProbeHosts();
+
+    private static string[] BuildKosherProbeHosts()
     {
-        "google.com", "www.google.com", "gemini.google.com", "www.google.com.ar", "www.google.co.il",
-        "appsgenaiserver-pa.clients6.google.com"
-    };
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var list = new List<string>();
+
+        void AddProbe(string? host)
+        {
+            var h = DomainMatcher.Normalize(host);
+            if (h.Length > 0 && seen.Add(h))
+            {
+                list.Add(h);
+            }
+        }
+
+        foreach (var h in new[]
+        {
+            "google.com", "www.google.com", "gemini.google.com", "www.google.com.ar", "www.google.co.il",
+            "appsgenaiserver-pa.clients6.google.com"
+        })
+        {
+            AddProbe(h);
+        }
+
+        foreach (var pattern in KosherBlockDomains)
+        {
+            AddProbe(ToConcreteProbeHost(pattern));
+        }
+
+        foreach (var broad in BroadKosherForbiddenProbes)
+        {
+            AddProbe(broad);
+        }
+
+        return list.ToArray();
+    }
+
+    private static string? ToConcreteProbeHost(string pattern)
+    {
+        var p = DomainMatcher.Normalize(pattern);
+        if (p.Length == 0) return null;
+        if (p.StartsWith("=", StringComparison.Ordinal)) p = p[1..];
+        else if (p.StartsWith("*.", StringComparison.Ordinal)) p = "probe." + p[2..];
+        else if (p.StartsWith(".", StringComparison.Ordinal)) p = p[1..];
+
+        if (p.IndexOf('*') >= 0)
+        {
+            p = p.Replace("*", "0", StringComparison.Ordinal);
+        }
+        return p.Length > 0 ? p : null;
+    }
 
     // Notas para "Bloqueados recientes": ayudan al tutor a no habilitar lo que no hace falta.
     private static readonly (string Pattern, string Note)[] BlockedNotes =

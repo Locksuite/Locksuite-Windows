@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.IO;
 using System.Net;
 using System.Net.Sockets;
@@ -33,11 +34,15 @@ public sealed class SniProxy : IDisposable
     private readonly bool _allowPrivateUpstreamForTests;
 
     private readonly SemaphoreSlim _concurrency = new(512, 512);
+    private readonly object _lifecycleGate = new();
+    private readonly object _drainLock = new();
     private Socket? _httpsListener;
     private Socket? _httpListener;
     private CancellationTokenSource? _cts;
     private Task? _httpsAcceptTask;
     private Task? _httpAcceptTask;
+    private int _inFlightTasks;
+    private TaskCompletionSource? _drainTcs;
     private bool _disposed;
 
     private long _allowedConnections;
@@ -45,9 +50,13 @@ public sealed class SniProxy : IDisposable
 
     private const int HandshakeTimeoutMs = 10000;
     private const int ConnectTimeoutMs = 8000;
+    private const int ConnectUpstreamTotalTimeoutMs = 10000;
+    private const int HalfCloseIdleTimeoutMs = 30000;
     private const int MaxHttpsClientHelloBytes = 32 * 1024;
     private const int MaxHttpHeaderBytes = 16 * 1024;
     private const int MaxTlsRecordPayloadBytes = 16 * 1024;
+
+    internal int HalfCloseIdleTimeoutMsOverrideForTests { get; set; }
 
     private static readonly HashSet<string> AllowedHttpMethods = new(StringComparer.Ordinal)
     {
@@ -88,67 +97,152 @@ public sealed class SniProxy : IDisposable
 
     public void Start()
     {
-        if (_disposed) throw new ObjectDisposedException(nameof(SniProxy));
-        if (_cts != null) return;
-
-        _cts = new CancellationTokenSource();
-
-        // Listener HTTPS (443)
-        try
+        lock (_lifecycleGate)
         {
-            var httpsSock = new Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp);
-            httpsSock.SetSocketOption(SocketOptionLevel.Socket, SocketOptionName.ExclusiveAddressUse, true);
-            httpsSock.Bind(new IPEndPoint(IPAddress.Loopback, _httpsPort));
-            httpsSock.Listen(128);
+            if (_disposed) throw new ObjectDisposedException(nameof(SniProxy));
+            if (_cts != null && IsListening) return;
 
-            _httpsListener = httpsSock;
-            BoundHttpsPort = ((IPEndPoint)httpsSock.LocalEndPoint!).Port;
-            IsHttpsListening = true;
-            _httpsAcceptTask = Task.Run(() => AcceptLoopAsync(httpsSock, isHttps: true, _cts.Token));
-            _logger.LogInformation("SNI Proxy (HTTPS) escuchando en 127.0.0.1:{Port}", BoundHttpsPort);
-        }
-        catch (Exception ex)
-        {
-            IsHttpsListening = false;
-            _logger.LogError(ex, "No se pudo enlazar SNI Proxy HTTPS en 127.0.0.1:{Port}", _httpsPort);
-        }
+            StopCoreLocked(waitForDrain: false);
 
-        // Listener HTTP (80)
-        try
-        {
-            var httpSock = new Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp);
-            httpSock.SetSocketOption(SocketOptionLevel.Socket, SocketOptionName.ExclusiveAddressUse, true);
-            httpSock.Bind(new IPEndPoint(IPAddress.Loopback, _httpPort));
-            httpSock.Listen(128);
+            var cts = new CancellationTokenSource();
+            Socket? httpsSock = null;
+            Socket? httpSock = null;
 
-            _httpListener = httpSock;
-            BoundHttpPort = ((IPEndPoint)httpSock.LocalEndPoint!).Port;
-            IsHttpListening = true;
-            _httpAcceptTask = Task.Run(() => AcceptLoopAsync(httpSock, isHttps: false, _cts.Token));
-            _logger.LogInformation("SNI Proxy (HTTP) escuchando en 127.0.0.1:{Port}", BoundHttpPort);
-        }
-        catch (Exception ex)
-        {
-            IsHttpListening = false;
-            _logger.LogError(ex, "No se pudo enlazar SNI Proxy HTTP en 127.0.0.1:{Port}", _httpPort);
+            try
+            {
+                // Listener HTTPS (443)
+                httpsSock = new Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp);
+                httpsSock.SetSocketOption(SocketOptionLevel.Socket, SocketOptionName.ExclusiveAddressUse, true);
+                httpsSock.Bind(new IPEndPoint(IPAddress.Loopback, _httpsPort));
+                httpsSock.Listen(128);
+                int boundHttps = ((IPEndPoint)httpsSock.LocalEndPoint!).Port;
+
+                // Listener HTTP (80)
+                httpSock = new Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp);
+                httpSock.SetSocketOption(SocketOptionLevel.Socket, SocketOptionName.ExclusiveAddressUse, true);
+                httpSock.Bind(new IPEndPoint(IPAddress.Loopback, _httpPort));
+                httpSock.Listen(128);
+                int boundHttp = ((IPEndPoint)httpSock.LocalEndPoint!).Port;
+
+                _cts = cts;
+                _httpsListener = httpsSock;
+                _httpListener = httpSock;
+                BoundHttpsPort = boundHttps;
+                BoundHttpPort = boundHttp;
+                IsHttpsListening = true;
+                IsHttpListening = true;
+
+                _httpsAcceptTask = Task.Run(() => AcceptLoopAsync(httpsSock, isHttps: true, cts.Token));
+                _httpAcceptTask = Task.Run(() => AcceptLoopAsync(httpSock, isHttps: false, cts.Token));
+
+                _logger.LogInformation("SNI Proxy (HTTPS) escuchando en 127.0.0.1:{Port}", BoundHttpsPort);
+                _logger.LogInformation("SNI Proxy (HTTP) escuchando en 127.0.0.1:{Port}", BoundHttpPort);
+            }
+            catch (Exception ex)
+            {
+                // Bind parcial o falla: cerrar ambos listeners para no dejar puertos abiertos con IsListening=false
+                try { httpsSock?.Close(); } catch { }
+                try { httpsSock?.Dispose(); } catch { }
+                try { httpSock?.Close(); } catch { }
+                try { httpSock?.Dispose(); } catch { }
+                try { cts.Dispose(); } catch { }
+
+                _httpsListener = null;
+                _httpListener = null;
+                BoundHttpsPort = 0;
+                BoundHttpPort = 0;
+                IsHttpsListening = false;
+                IsHttpListening = false;
+                _cts = null;
+
+                _logger.LogError(ex, "No se pudo enlazar SNI Proxy en 127.0.0.1:{HttpsPort}/{HttpPort}; listeners revertidos.", _httpsPort, _httpPort);
+            }
         }
     }
 
     public void Stop()
     {
-        try { _cts?.Cancel(); } catch { }
-        try { _httpsListener?.Close(); } catch { }
-        try { _httpListener?.Close(); } catch { }
-        try { _httpsListener?.Dispose(); } catch { }
-        try { _httpListener?.Dispose(); } catch { }
+        lock (_lifecycleGate)
+        {
+            StopCoreLocked(waitForDrain: true);
+        }
+    }
+
+    private void StopCoreLocked(bool waitForDrain)
+    {
+        var cts = _cts;
+        var httpsSock = _httpsListener;
+        var httpSock = _httpListener;
+        var httpsTask = _httpsAcceptTask;
+        var httpTask = _httpAcceptTask;
+
+        _cts = null;
         _httpsListener = null;
         _httpListener = null;
+        _httpsAcceptTask = null;
+        _httpAcceptTask = null;
+        BoundHttpsPort = 0;
+        BoundHttpPort = 0;
         IsHttpsListening = false;
         IsHttpListening = false;
 
-        try { _cts?.Dispose(); } catch { }
-        _cts = null;
-        _logger.LogInformation("SNI Proxy detenido");
+        TaskCompletionSource? drainTcs = null;
+        if (waitForDrain)
+        {
+            lock (_drainLock)
+            {
+                if (Volatile.Read(ref _inFlightTasks) > 0)
+                {
+                    _drainTcs = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                    drainTcs = _drainTcs;
+                }
+            }
+        }
+
+        try { cts?.Cancel(); } catch { }
+        try { httpsSock?.Close(); } catch { }
+        try { httpSock?.Close(); } catch { }
+        try { httpsSock?.Dispose(); } catch { }
+        try { httpSock?.Dispose(); } catch { }
+
+        if (waitForDrain)
+        {
+            try { httpsTask?.Wait(1000); } catch { }
+            try { httpTask?.Wait(1000); } catch { }
+            if (drainTcs != null && Volatile.Read(ref _inFlightTasks) > 0)
+            {
+                try { drainTcs.Task.Wait(1500); } catch { }
+            }
+
+            lock (_drainLock)
+            {
+                if (ReferenceEquals(_drainTcs, drainTcs))
+                {
+                    _drainTcs = null;
+                }
+            }
+        }
+
+        try { cts?.Dispose(); } catch { }
+        if (waitForDrain)
+        {
+            _logger.LogInformation("SNI Proxy detenido");
+        }
+    }
+
+    private void IncrementInFlight() => Interlocked.Increment(ref _inFlightTasks);
+
+    private void DecrementInFlight()
+    {
+        if (Interlocked.Decrement(ref _inFlightTasks) == 0)
+        {
+            TaskCompletionSource? tcs;
+            lock (_drainLock)
+            {
+                tcs = _drainTcs;
+            }
+            tcs?.TrySetResult();
+        }
     }
 
     private async Task AcceptLoopAsync(Socket listener, bool isHttps, CancellationToken token)
@@ -158,27 +252,48 @@ public sealed class SniProxy : IDisposable
             try
             {
                 Socket client = await listener.AcceptAsync(token);
-                await _concurrency.WaitAsync(token);
-                _ = Task.Run(async () =>
+                try
                 {
-                    try
+                    await _concurrency.WaitAsync(token);
+                }
+                catch
+                {
+                    try { client.Dispose(); } catch { }
+                    throw;
+                }
+
+                IncrementInFlight();
+                try
+                {
+                    _ = Task.Run(async () =>
                     {
-                        if (isHttps)
+                        try
                         {
-                            await HandleHttpsClientAsync(client, token);
+                            if (isHttps)
+                            {
+                                await HandleHttpsClientAsync(client, token);
+                            }
+                            else
+                            {
+                                await HandleHttpClientAsync(client, token);
+                            }
                         }
-                        else
+                        finally
                         {
-                            await HandleHttpClientAsync(client, token);
+                            try { client.Shutdown(SocketShutdown.Both); } catch { }
+                            try { client.Dispose(); } catch { }
+                            try { _concurrency.Release(); } catch (ObjectDisposedException) { }
+                            DecrementInFlight();
                         }
-                    }
-                    finally
-                    {
-                        try { client.Shutdown(SocketShutdown.Both); } catch { }
-                        try { client.Dispose(); } catch { }
-                        _concurrency.Release();
-                    }
-                }, token);
+                    }, CancellationToken.None);
+                }
+                catch
+                {
+                    try { client.Dispose(); } catch { }
+                    try { _concurrency.Release(); } catch (ObjectDisposedException) { }
+                    DecrementInFlight();
+                    throw;
+                }
             }
             catch (OperationCanceledException)
             {
@@ -374,19 +489,39 @@ public sealed class SniProxy : IDisposable
                 return;
             }
 
-            // Validar request line: METHOD SP TARGET SP HTTP/1.x
+            // Validar request line: METHOD SP TARGET SP HTTP/1.0|1.1
             string[] reqParts = lines[0].Split(' ');
             if (reqParts.Length != 3 ||
                 !AllowedHttpMethods.Contains(reqParts[0]) ||
                 string.IsNullOrEmpty(reqParts[1]) ||
-                !reqParts[2].StartsWith("HTTP/1.", StringComparison.Ordinal))
+                (!string.Equals(reqParts[2], "HTTP/1.0", StringComparison.Ordinal) &&
+                 !string.Equals(reqParts[2], "HTTP/1.1", StringComparison.Ordinal)))
             {
                 Interlocked.Increment(ref _blockedConnections);
                 return;
             }
 
+            string requestTarget = reqParts[1];
+            string? expectedAbsoluteUriHost = null;
+            if (requestTarget[0] != '/' && !string.Equals(requestTarget, "*", StringComparison.Ordinal))
+            {
+                if (!Uri.TryCreate(requestTarget, UriKind.Absolute, out var absUri) ||
+                    absUri.Scheme != Uri.UriSchemeHttp ||
+                    !string.IsNullOrEmpty(absUri.UserInfo) ||
+                    string.IsNullOrWhiteSpace(absUri.IdnHost) ||
+                    (!absUri.IsDefaultPort && absUri.Port != 80))
+                {
+                    Interlocked.Increment(ref _blockedConnections);
+                    return;
+                }
+
+                expectedAbsoluteUriHost = DomainMatcher.Normalize(absUri.IdnHost);
+            }
+
             string? rawHost = null;
             int hostHeaderCount = 0;
+            long? contentLength = null;
+            bool hasTransferEncoding = false;
             var rewrittenLines = new List<string>(lines.Length + 1) { lines[0] };
 
             for (int i = 1; i < lines.Length; i++)
@@ -399,13 +534,35 @@ public sealed class SniProxy : IDisposable
                     return;
                 }
 
-                string name = line[..colon].Trim();
+                string rawName = line[..colon];
+                if (HasWhitespaceOrControl(rawName))
+                {
+                    Interlocked.Increment(ref _blockedConnections);
+                    return;
+                }
+
+                string name = rawName;
                 string value = line[(colon + 1)..].Trim();
 
                 if (string.Equals(name, "Host", StringComparison.OrdinalIgnoreCase))
                 {
                     hostHeaderCount++;
                     rawHost = value;
+                }
+                else if (string.Equals(name, "Content-Length", StringComparison.OrdinalIgnoreCase))
+                {
+                    if (contentLength.HasValue ||
+                        !long.TryParse(value, NumberStyles.None, CultureInfo.InvariantCulture, out long parsedCl) ||
+                        parsedCl < 0)
+                    {
+                        Interlocked.Increment(ref _blockedConnections);
+                        return;
+                    }
+                    contentLength = parsedCl;
+                }
+                else if (string.Equals(name, "Transfer-Encoding", StringComparison.OrdinalIgnoreCase))
+                {
+                    hasTransferEncoding = true;
                 }
 
                 if (string.Equals(name, "Connection", StringComparison.OrdinalIgnoreCase) ||
@@ -415,6 +572,12 @@ public sealed class SniProxy : IDisposable
                 }
 
                 rewrittenLines.Add(line);
+            }
+
+            if (hasTransferEncoding && contentLength.HasValue)
+            {
+                Interlocked.Increment(ref _blockedConnections);
+                return;
             }
 
             if (hostHeaderCount != 1 || string.IsNullOrWhiteSpace(rawHost))
@@ -429,14 +592,24 @@ public sealed class SniProxy : IDisposable
                 hostCandidate = hostCandidate[..^3];
             }
 
-            if (hostCandidate.IndexOfAny(new[] { ':', '/', '@', ' ', '\t' }) >= 0)
+            if (hostCandidate.Length == 0 ||
+                hostCandidate.IndexOfAny(new[] { ':', '/', '@', ' ', '\t', '*', '=' }) >= 0 ||
+                hostCandidate.StartsWith(".", StringComparison.Ordinal) ||
+                hostCandidate.Contains("..", StringComparison.Ordinal))
             {
                 Interlocked.Increment(ref _blockedConnections);
                 return;
             }
 
             string host = DomainMatcher.Normalize(hostCandidate);
-            if (string.IsNullOrWhiteSpace(host))
+            if (!IsValidDnsHost(host))
+            {
+                Interlocked.Increment(ref _blockedConnections);
+                return;
+            }
+
+            if (expectedAbsoluteUriHost != null &&
+                !string.Equals(expectedAbsoluteUriHost, host, StringComparison.Ordinal))
             {
                 Interlocked.Increment(ref _blockedConnections);
                 return;
@@ -451,6 +624,28 @@ public sealed class SniProxy : IDisposable
                     _learningManager.RecordBlocked(host, "127.0.0.1");
                 }
                 return;
+            }
+
+            int remainingBodyBytes = totalRead - headerEndIndex;
+            long? remainingAfterInitial = null;
+            int initialForwardBytes = 0;
+
+            if (!hasTransferEncoding)
+            {
+                long declaredBody = contentLength ?? 0;
+                if (declaredBody == 0 && remainingBodyBytes > 0)
+                {
+                    // Rechazar pipelining (ej. GET/HEAD sin body pero con bytes adicionales en buffer)
+                    Interlocked.Increment(ref _blockedConnections);
+                    return;
+                }
+
+                initialForwardBytes = (int)Math.Min(remainingBodyBytes, declaredBody);
+                remainingAfterInitial = declaredBody - initialForwardBytes;
+            }
+            else
+            {
+                initialForwardBytes = remainingBodyBytes;
             }
 
             rewrittenLines.Add("Connection: close");
@@ -469,15 +664,15 @@ public sealed class SniProxy : IDisposable
             using var upstreamStream = new NetworkStream(upstreamSocket, ownsSocket: false);
 
             await upstreamStream.WriteAsync(rewrittenBytes, token);
-            int remainingBodyBytes = totalRead - headerEndIndex;
-            if (remainingBodyBytes > 0)
+            if (initialForwardBytes > 0)
             {
-                await upstreamStream.WriteAsync(buffer.AsMemory(headerEndIndex, remainingBodyBytes), token);
+                await upstreamStream.WriteAsync(buffer.AsMemory(headerEndIndex, initialForwardBytes), token);
             }
             await upstreamStream.FlushAsync(token);
 
             Interlocked.Increment(ref _allowedConnections);
-            await RelayBidirectionalAsync(clientSocket, clientStream, upstreamSocket, upstreamStream, token);
+            await RelayBidirectionalAsync(
+                clientSocket, clientStream, upstreamSocket, upstreamStream, token, remainingAfterInitial);
         }
         catch (OperationCanceledException)
         {
@@ -489,18 +684,64 @@ public sealed class SniProxy : IDisposable
         }
     }
 
+    private static bool HasWhitespaceOrControl(string value)
+    {
+        foreach (char c in value)
+        {
+            if (c <= 0x20 || c == 0x7F || char.IsWhiteSpace(c))
+            {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    internal static bool IsValidDnsHost(string host)
+    {
+        if (string.IsNullOrWhiteSpace(host) || host.Length > 253) return false;
+        if (host.IndexOfAny(new[] { '*', '=', '_' }) >= 0) return false;
+        if (host.StartsWith(".", StringComparison.Ordinal) || host.Contains("..", StringComparison.Ordinal)) return false;
+
+        string[] labels = host.Split('.');
+        if (labels.Length < 2) return false;
+
+        foreach (string label in labels)
+        {
+            if (label.Length < 1 || label.Length > 63) return false;
+            if (label[0] == '-' || label[^1] == '-') return false;
+            foreach (char c in label)
+            {
+                bool ok = (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-';
+                if (!ok) return false;
+            }
+        }
+
+        return DomainMatcher.IsValidPattern(host);
+    }
+
     private async Task<Socket?> ConnectUpstreamAsync(string host, int port, CancellationToken token)
     {
+        using var totalCts = CancellationTokenSource.CreateLinkedTokenSource(token);
+        totalCts.CancelAfter(ConnectUpstreamTotalTimeoutMs);
+        CancellationToken boundedToken = totalCts.Token;
+
         IReadOnlyList<IPAddress> ips;
-        if (_customResolver != null)
+        try
         {
-            ips = await _customResolver(host, token);
+            if (_customResolver != null)
+            {
+                ips = await _customResolver(host, boundedToken);
+            }
+            else if (_dnsResolver != null)
+            {
+                ips = await _dnsResolver.ResolveUpstreamIpsAsync(host, boundedToken);
+            }
+            else
+            {
+                return null;
+            }
         }
-        else if (_dnsResolver != null)
-        {
-            ips = await _dnsResolver.ResolveUpstreamIpsAsync(host, token);
-        }
-        else
+        catch (OperationCanceledException) when (!token.IsCancellationRequested)
         {
             return null;
         }
@@ -512,6 +753,7 @@ public sealed class SniProxy : IDisposable
 
         foreach (var rawIp in ips)
         {
+            if (boundedToken.IsCancellationRequested) break;
             if (rawIp == null) continue;
             if (!_allowPrivateUpstreamForTests && DnsResolver.IsPrivateOrSpecialIp(rawIp))
             {
@@ -523,7 +765,7 @@ public sealed class SniProxy : IDisposable
             try
             {
                 sock = new Socket(rawIp.AddressFamily, SocketType.Stream, ProtocolType.Tcp);
-                using var connectCts = CancellationTokenSource.CreateLinkedTokenSource(token);
+                using var connectCts = CancellationTokenSource.CreateLinkedTokenSource(boundedToken);
                 connectCts.CancelAfter(ConnectTimeoutMs);
                 await sock.ConnectAsync(new IPEndPoint(rawIp, port), connectCts.Token);
                 return sock;
@@ -542,12 +784,16 @@ public sealed class SniProxy : IDisposable
         NetworkStream clientStream,
         Socket upstreamSocket,
         NetworkStream upstreamStream,
-        CancellationToken token)
+        CancellationToken token,
+        long? maxClientToUpstreamBytes = null)
     {
         using var relayCts = CancellationTokenSource.CreateLinkedTokenSource(token);
         long lastActivityTicks = Environment.TickCount64;
+        int idleTimeoutMs = HalfCloseIdleTimeoutMsOverrideForTests > 0
+            ? HalfCloseIdleTimeoutMsOverrideForTests
+            : HalfCloseIdleTimeoutMs;
 
-        async Task PumpAsync(string dir, NetworkStream src, NetworkStream dst, Socket dstSocket)
+        async Task PumpAsync(string dir, NetworkStream src, NetworkStream dst, Socket dstSocket, long? maxBytes = null)
         {
             try
             {
@@ -555,7 +801,16 @@ public sealed class SniProxy : IDisposable
                 long total = 0;
                 while (true)
                 {
-                    int n = await src.ReadAsync(buf, relayCts.Token);
+                    if (maxBytes.HasValue && total >= maxBytes.Value)
+                    {
+                        break;
+                    }
+
+                    int toRead = maxBytes.HasValue
+                        ? (int)Math.Min(buf.Length, maxBytes.Value - total)
+                        : buf.Length;
+
+                    int n = await src.ReadAsync(buf.AsMemory(0, toRead), relayCts.Token);
                     if (n <= 0) break;
                     Volatile.Write(ref lastActivityTicks, Environment.TickCount64);
                     total += n;
@@ -578,17 +833,18 @@ public sealed class SniProxy : IDisposable
             }
         }
 
-        var t1 = PumpAsync("C->U", clientStream, upstreamStream, upstreamSocket);
+        var t1 = PumpAsync("C->U", clientStream, upstreamStream, upstreamSocket, maxClientToUpstreamBytes);
         var t2 = PumpAsync("U->C", upstreamStream, clientStream, clientSocket);
         await Task.WhenAny(t1, t2);
+        Volatile.Write(ref lastActivityTicks, Environment.TickCount64);
 
         // Esperar al sentido restante mientras siga habiendo actividad; si queda colgado sin bytes
-        // por más de 10 s tras el cierre del primer sentido, cancelar para liberar el socket.
+        // por más de 30 s tras el cierre del primer sentido, cancelar para liberar el socket.
         var allTask = Task.WhenAll(t1, t2);
         while (!allTask.IsCompleted && !token.IsCancellationRequested)
         {
             long idleMs = Environment.TickCount64 - Volatile.Read(ref lastActivityTicks);
-            long remainingWait = 10_000 - idleMs;
+            long remainingWait = idleTimeoutMs - idleMs;
             if (remainingWait <= 0)
             {
                 relayCts.Cancel();
@@ -597,7 +853,7 @@ public sealed class SniProxy : IDisposable
 
             try
             {
-                var delayTask = Task.Delay((int)Math.Clamp(remainingWait, 200, 10_000), token);
+                var delayTask = Task.Delay((int)Math.Clamp(remainingWait, 50, idleTimeoutMs), token);
                 await Task.WhenAny(allTask, delayTask);
             }
             catch (OperationCanceledException)
@@ -638,9 +894,12 @@ public sealed class SniProxy : IDisposable
 
     public void Dispose()
     {
-        if (_disposed) return;
-        _disposed = true;
-        Stop();
-        _concurrency.Dispose();
+        lock (_lifecycleGate)
+        {
+            if (_disposed) return;
+            _disposed = true;
+            StopCoreLocked(waitForDrain: true);
+            _concurrency.Dispose();
+        }
     }
 }

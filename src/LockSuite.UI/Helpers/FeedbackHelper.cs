@@ -35,6 +35,9 @@ public static class FeedbackHelper
     private const int MaxInitialHeight = 1000;
 
     public static EncodedFeedbackImage CaptureScreenForWindow(Window? targetWindow)
+        => CaptureScreenBounds(ResolveTargetMonitorBounds(targetWindow));
+
+    public static EncodedFeedbackImage CaptureScreenBounds(Rectangle bounds)
     {
         IntPtr prevDpiCtx = IntPtr.Zero;
         try
@@ -42,7 +45,6 @@ public static class FeedbackHelper
             try { prevDpiCtx = SetThreadDpiAwarenessContext(DpiAwarenessContextPerMonitorAwareV2); }
             catch { /* OS sin SetThreadDpiAwarenessContext: continúa con el contexto actual */ }
 
-            var bounds = ResolveTargetMonitorBounds(targetWindow);
             using var raw = new Bitmap(bounds.Width, bounds.Height, PixelFormat.Format24bppRgb);
             using (var g = Graphics.FromImage(raw))
             {
@@ -113,27 +115,58 @@ public static class FeedbackHelper
             return (png, ".png", bmp.Width, bmp.Height);
         }
 
-        int[] qualities = { 84, 72, 60, 48 };
-        foreach (int q in qualities)
+        byte[] bestBytes = png;
+        string bestExt = ".png";
+        int bestW = bmp.Width;
+        int bestH = bmp.Height;
+
+        int[] baseQualities = { 84, 72, 60, 48 };
+        foreach (int q in baseQualities)
         {
             byte[] jpg = EncodeJpeg(bmp, q);
+            if (jpg.Length < bestBytes.Length)
+            {
+                bestBytes = jpg;
+                bestExt = ".jpg";
+                bestW = bmp.Width;
+                bestH = bmp.Height;
+            }
             if (jpg.Length <= maxBytes)
             {
                 return (jpg, ".jpg", bmp.Width, bmp.Height);
             }
         }
 
-        // Fallback para pantallas 4K muy cargadas de texto: bajar escala 75% una vez.
-        int reducedW = Math.Max(640, (int)Math.Round(bmp.Width * 0.75));
-        int reducedH = Math.Max(360, (int)Math.Round(bmp.Height * 0.75));
-        using var smaller = ScaleToFit(bmp, reducedW, reducedH);
-
-        byte[] fallbackJpg = EncodeJpeg(smaller, 58);
-        if (fallbackJpg.Length > maxBytes)
+        // Reducir escala y calidad progresivamente hasta garantizar <= maxBytes.
+        double scale = 0.75;
+        int[] scaledQualities = { 65, 50, 35, 22, 15 };
+        for (int step = 0; step < 8; step++)
         {
-            fallbackJpg = EncodeJpeg(smaller, 42);
+            int targetW = Math.Max(240, (int)Math.Round(bmp.Width * scale));
+            int targetH = Math.Max(135, (int)Math.Round(bmp.Height * scale));
+            using var scaled = ScaleToFit(bmp, targetW, targetH);
+
+            foreach (int q in scaledQualities)
+            {
+                byte[] jpg = EncodeJpeg(scaled, q);
+                if (jpg.Length < bestBytes.Length)
+                {
+                    bestBytes = jpg;
+                    bestExt = ".jpg";
+                    bestW = scaled.Width;
+                    bestH = scaled.Height;
+                }
+                if (jpg.Length <= maxBytes)
+                {
+                    return (jpg, ".jpg", scaled.Width, scaled.Height);
+                }
+            }
+
+            if (targetW <= 240 && targetH <= 135) break;
+            scale *= 0.75;
         }
-        return (fallbackJpg, ".jpg", smaller.Width, smaller.Height);
+
+        return (bestBytes, bestExt, bestW, bestH);
     }
 
     private static Bitmap ScaleToFit(Bitmap source, int maxWidth, int maxHeight)
@@ -235,7 +268,7 @@ public static class FeedbackHelper
     [return: MarshalAs(UnmanagedType.Bool)]
     private static extern bool GetMonitorInfo(IntPtr hMonitor, ref MonitorInfo lpmi);
 
-    private static Rectangle ResolveTargetMonitorBounds(Window? window)
+    public static Rectangle ResolveTargetMonitorBounds(Window? window)
     {
         try
         {
@@ -282,39 +315,63 @@ public static class FeedbackHelper
         }
         Directory.CreateDirectory(dir);
 
-        string fileName = $"LockSuite-Reporte-{DateTime.Now:yyyyMMdd-HHmmss}.zip";
-        string zipPath = Path.Combine(dir, fileName);
+        string baseName = $"LockSuite-Reporte-{DateTime.Now:yyyyMMdd-HHmmss}";
+        string zipPath = Path.Combine(dir, baseName + ".zip");
 
-        using var fs = new FileStream(zipPath, FileMode.Create, FileAccess.ReadWrite, FileShare.None);
-        using var zip = new ZipArchive(fs, ZipArchiveMode.Create);
-
-        var textEntry = zip.CreateEntry("reporte.txt", CompressionLevel.Optimal);
-        using (var writer = new StreamWriter(textEntry.Open(), new UTF8Encoding(false)))
+        FileStream? fs = null;
+        for (int attempt = 0; attempt < 100; attempt++)
         {
-            writer.WriteLine("LockSuite Windows - Reporte de Error (Respaldo Offline)");
-            writer.WriteLine("========================================================");
-            writer.WriteLine($"Fecha local: {DateTimeOffset.Now:yyyy-MM-dd HH:mm:ss zzz}");
-            writer.WriteLine($"Versión UI: {request.AppVersion ?? "-"}");
-            writer.WriteLine($"SO: {request.OsVersion ?? Environment.OSVersion.VersionString}");
-            writer.WriteLine($"Contacto: {(string.IsNullOrWhiteSpace(request.Contact) ? "No indicado" : request.Contact)}");
-            writer.WriteLine();
-            writer.WriteLine("Descripción del usuario:");
-            writer.WriteLine("------------------------");
-            writer.WriteLine(request.Message);
-            if (!string.IsNullOrWhiteSpace(request.ClientDiagnostics))
+            string candidate = attempt == 0
+                ? zipPath
+                : Path.Combine(dir, $"{baseName}-{attempt}.zip");
+            try
             {
-                writer.WriteLine();
-                writer.WriteLine("Diagnóstico:");
-                writer.WriteLine("------------");
-                writer.WriteLine(request.ClientDiagnostics);
+                fs = new FileStream(candidate, FileMode.CreateNew, FileAccess.ReadWrite, FileShare.None);
+                zipPath = candidate;
+                break;
+            }
+            catch (IOException) when (attempt < 99)
+            {
+                // Evita sobrescribir un archivo creado dentro del mismo segundo.
             }
         }
 
-        if (screenshot != null && screenshot.Bytes.Length > 0)
+        if (fs == null)
         {
-            var imgEntry = zip.CreateEntry("captura" + screenshot.Extension, CompressionLevel.Optimal);
-            using var imgStream = imgEntry.Open();
-            imgStream.Write(screenshot.Bytes, 0, screenshot.Bytes.Length);
+            throw new IOException("No se pudo crear un archivo de reporte único.");
+        }
+
+        using (fs)
+        using (var zip = new ZipArchive(fs, ZipArchiveMode.Create))
+        {
+            var textEntry = zip.CreateEntry("reporte.txt", CompressionLevel.Optimal);
+            using (var writer = new StreamWriter(textEntry.Open(), new UTF8Encoding(false)))
+            {
+                writer.WriteLine("LockSuite Windows - Reporte de Error (Respaldo Offline)");
+                writer.WriteLine("========================================================");
+                writer.WriteLine($"Fecha local: {DateTimeOffset.Now:yyyy-MM-dd HH:mm:ss zzz}");
+                writer.WriteLine($"Versión UI: {request.AppVersion ?? "-"}");
+                writer.WriteLine($"SO: {request.OsVersion ?? Environment.OSVersion.VersionString}");
+                writer.WriteLine($"Contacto: {(string.IsNullOrWhiteSpace(request.Contact) ? "No indicado" : request.Contact)}");
+                writer.WriteLine();
+                writer.WriteLine("Descripción del usuario:");
+                writer.WriteLine("------------------------");
+                writer.WriteLine(request.Message);
+                if (!string.IsNullOrWhiteSpace(request.ClientDiagnostics))
+                {
+                    writer.WriteLine();
+                    writer.WriteLine("Diagnóstico:");
+                    writer.WriteLine("------------");
+                    writer.WriteLine(request.ClientDiagnostics);
+                }
+            }
+
+            if (screenshot != null && screenshot.Bytes.Length > 0)
+            {
+                var imgEntry = zip.CreateEntry("captura" + screenshot.Extension, CompressionLevel.Optimal);
+                using var imgStream = imgEntry.Open();
+                imgStream.Write(screenshot.Bytes, 0, screenshot.Bytes.Length);
+            }
         }
 
         return zipPath;

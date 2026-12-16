@@ -1,7 +1,10 @@
 using System;
 using System.IO;
 using System.IO.Pipes;
+using System.Net;
+using System.Net.Http;
 using System.Text;
+using System.Threading;
 using System.Threading.Tasks;
 using LockSuite.Core;
 using LockSuite.Service.Config;
@@ -10,6 +13,7 @@ using LockSuite.Service.Ipc;
 using LockSuite.Service.Learning;
 using LockSuite.Service.Security;
 using LockSuite.Service.Trial;
+using LockSuite.Service.Updates;
 using LockSuite.Service.Wfp;
 using Microsoft.Extensions.Logging.Abstractions;
 using Xunit;
@@ -164,7 +168,7 @@ public class IpcRoundTripTests : IDisposable
             {
                 byte[] chunk = new byte[16_384];
                 Array.Fill(chunk, (byte)'A');
-                for (int i = 0; i < 20; i++) // 320 KB > 256 KB
+                for (int i = 0; i < 40; i++) // 640 KB > 512 KB (IpcConstants.MaxRequestLineChars)
                 {
                     await pipe.WriteAsync(chunk);
                 }
@@ -222,5 +226,91 @@ public class IpcRoundTripTests : IDisposable
             Assert.False(resp.Success);
             Assert.Contains("propietario", resp.ErrorMessage ?? "", StringComparison.OrdinalIgnoreCase);
         }
+    }
+
+    private sealed class StubUpdateHttpHandler : HttpMessageHandler
+    {
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StringContent(
+                    $$"""{"tag_name":"v{{Program.Version}}","assets":[]}""",
+                    Encoding.UTF8,
+                    "application/json")
+            });
+        }
+    }
+
+    [Fact]
+    public async Task CheckForUpdates_AddBlockedDomain_AndSaveConfigNull_RoundTrip()
+    {
+        string pipeName = "LockSuiteUpdPipe_" + Guid.NewGuid().ToString("N");
+        var security = new SecurityManager(NullLogger<SecurityManager>.Instance, Path.Combine(_tempDir, "auth_rt.dat"));
+        security.SetInitialPassword("ClaveSegura123");
+        var trial = new TrialManager(NullLogger<TrialManager>.Instance, Path.Combine(_tempDir, "trial_rt.json"));
+        using var httpClient = new HttpClient(new StubUpdateHttpHandler());
+        using var updater = new UpdateManager(NullLogger<UpdateManager>.Instance, httpClient);
+
+        using var server = new NamedPipeServer(
+            NullLogger<NamedPipeServer>.Instance,
+            _configManager, security, _wfpManager, _dnsResolver, _learningManager,
+            trial, pipeName, updateManager: updater);
+        server.Start();
+
+        var client = new LockSuiteClient(pipeName);
+
+        // 1) CheckForUpdates sin contraseña
+        var (updOk, updDto, updErr) = await client.TriggerUpdateCheckAsync().WaitAsync(Guard);
+        Assert.True(updOk, updErr);
+        Assert.NotNull(updDto);
+
+        // Esperar breve hasta que termine chequeo en segundo plano -> GetStatus muestra UpToDate
+        for (int i = 0; i < 30; i++)
+        {
+            var st = await client.GetStatusAsync().WaitAsync(Guard);
+            if (st?.UpdateStatus?.State == "UpToDate") break;
+            await Task.Delay(30);
+        }
+        var finalStatus = await client.GetStatusAsync().WaitAsync(Guard);
+        Assert.Equal("UpToDate", finalStatus?.UpdateStatus?.State);
+
+        // 2) AddBlockedDomain sin auth -> Unauthorized
+        var unauth = await client.AddBlockedDomainDetailedAsync("rt-block.com", null).WaitAsync(Guard);
+        Assert.False(unauth.Success);
+        Assert.True(unauth.Unauthorized);
+
+        // 3) AddBlockedDomain con auth -> OK y bloqueado
+        var (_, token, _) = await client.AuthenticateAsync("ClaveSegura123").WaitAsync(Guard);
+        Assert.NotNull(token);
+        var okBlock = await client.AddBlockedDomainDetailedAsync("rt-block.com", token).WaitAsync(Guard);
+        Assert.True(okBlock.Success, okBlock.Error);
+        Assert.False(_configManager.IsAllowed("rt-block.com"));
+
+        // 4) SaveConfig con payload "null" -> rechazado sin borrar packs
+        var nullSave = await client.SendCommandAsync("SaveConfig", payload: "null", sessionToken: token).WaitAsync(Guard);
+        Assert.False(nullSave.Success);
+        Assert.NotEmpty(_configManager.CurrentConfig.Packs);
+    }
+
+    [Fact]
+    public async Task ServerStartStopDispose_WithPendingConnections_CleansUpSafely()
+    {
+        string pipeName = "LockSuiteLifecycle_" + Guid.NewGuid().ToString("N");
+        var security = new SecurityManager(NullLogger<SecurityManager>.Instance, Path.Combine(_tempDir, "auth_lc.dat"));
+        using var server = new NamedPipeServer(
+            NullLogger<NamedPipeServer>.Instance,
+            _configManager, security, _wfpManager, _dnsResolver, _learningManager,
+            pipeName: pipeName);
+
+        server.Start();
+        server.Start(); // idempotente
+        var client = new LockSuiteClient(pipeName);
+        var ping = await client.SendCommandAsync("Ping").WaitAsync(Guard);
+        Assert.True(ping.Success);
+
+        server.Stop();
+        server.Dispose();
+        server.Dispose(); // idempotente
     }
 }

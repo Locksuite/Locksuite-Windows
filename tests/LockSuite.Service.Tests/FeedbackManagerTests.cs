@@ -251,6 +251,185 @@ public class FeedbackManagerTests : IDisposable
     }
 
     [Fact]
+    public async Task SendFeedback_OkFalseWithNonStringError_ReturnsFailure()
+    {
+        var handler = new MockHttpMessageHandler((_, _) => new HttpResponseMessage(HttpStatusCode.OK)
+        {
+            Content = new StringContent("""{"ok":false,"error":123}""", Encoding.UTF8, "application/json")
+        });
+        using var client = new HttpClient(handler);
+        using var manager = new FeedbackManager(
+            NullLogger<FeedbackManager>.Instance,
+            _configManager, _wfpManager, _dnsResolver, _learningManager, httpClient: client);
+
+        var (ok, res, err) = await manager.SendFeedbackAsync(new FeedbackRequestDto { Message = "Error no-string" }, CancellationToken.None);
+        Assert.False(ok);
+        Assert.Null(res);
+        Assert.Contains("123", err ?? "");
+    }
+
+    [Fact]
+    public async Task SendFeedback_Http200WithHtmlBody_ReturnsFailure_AndDoesNotSwallowJsonException()
+    {
+        var handler = new MockHttpMessageHandler((_, _) => new HttpResponseMessage(HttpStatusCode.OK)
+        {
+            Content = new StringContent("<html><body>Captive Portal Login</body></html>", Encoding.UTF8, "text/html")
+        });
+        using var client = new HttpClient(handler);
+        using var manager = new FeedbackManager(
+            NullLogger<FeedbackManager>.Instance,
+            _configManager, _wfpManager, _dnsResolver, _learningManager, httpClient: client);
+
+        var (ok, res, err) = await manager.SendFeedbackAsync(new FeedbackRequestDto { Message = "Portal" }, CancellationToken.None);
+        Assert.False(ok);
+        Assert.Null(res);
+        Assert.False(string.IsNullOrWhiteSpace(err));
+    }
+
+    [Fact]
+    public async Task SendFeedback_TransientNetworkAnd5xxFailures_DoNotConsumeHourlyQuotaOr15sCooldown()
+    {
+        DateTimeOffset now = new(2026, 12, 16, 18, 0, 0, TimeSpan.Zero);
+        int mode = 0; // 0=network exception, 1=502, 2=200 ok
+        var handler = new MockHttpMessageHandler((_, _) =>
+        {
+            if (mode == 0) throw new HttpRequestException("DNS down");
+            if (mode == 1) return new HttpResponseMessage(HttpStatusCode.BadGateway);
+            return new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StringContent("""{"ok":true,"id":"ok-after-retry"}""", Encoding.UTF8, "application/json")
+            };
+        });
+
+        using var client = new HttpClient(handler);
+        using var manager = new FeedbackManager(
+            NullLogger<FeedbackManager>.Instance,
+            _configManager, _wfpManager, _dnsResolver, _learningManager, httpClient: client)
+        {
+            UtcNowProvider = () => now,
+            MinSendInterval = TimeSpan.FromSeconds(15),
+            MaxReportsPerHour = 1
+        };
+
+        // 1) Fallo de red -> bloqueado solo 3s de debounce, pero al +4s puede reintentar (no aplica 15s ni gasta cuota)
+        var r1 = await manager.SendFeedbackAsync(new FeedbackRequestDto { Message = "Intento 1" }, CancellationToken.None);
+        Assert.False(r1.Success);
+
+        now = now.AddSeconds(1);
+        var tooSoon = await manager.SendFeedbackAsync(new FeedbackRequestDto { Message = "Reintento inmediato" }, CancellationToken.None);
+        Assert.False(tooSoon.Success);
+        Assert.Contains("Esperá", tooSoon.Error ?? "");
+
+        // 2) Fallo 502 a los +4s (antes de 15s!) -> tampoco gasta la cuota de 1/hora
+        now = now.AddSeconds(4);
+        mode = 1;
+        var r2 = await manager.SendFeedbackAsync(new FeedbackRequestDto { Message = "Intento 2 (502)" }, CancellationToken.None);
+        Assert.False(r2.Success);
+        Assert.Contains("502", r2.Error ?? "");
+
+        // 3) Éxito a los +4s (aún < 15s desde r1/r2) -> logra entregarse usando el único cupo horario
+        now = now.AddSeconds(4);
+        mode = 2;
+        var r3 = await manager.SendFeedbackAsync(new FeedbackRequestDto { Message = "Intento 3 (OK)" }, CancellationToken.None);
+        Assert.True(r3.Success, r3.Error);
+        Assert.Equal("ok-after-retry", r3.Result?.Id);
+
+        // 4) Ahora sí aplica cooldown 15s y cuota horaria = 1
+        now = now.AddSeconds(20);
+        var r4 = await manager.SendFeedbackAsync(new FeedbackRequestDto { Message = "Intento 4 (cuota agotada)" }, CancellationToken.None);
+        Assert.False(r4.Success);
+        Assert.Contains("límite", r4.Error ?? "", StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public void BuildDiagnostics_SanitizesPiiSecretsAndPreservesLogTail()
+    {
+        string logsDir = Path.Combine(_tempDir, "logs_tail");
+        Directory.CreateDirectory(logsDir);
+
+        // Construir cli.log de >70 KB y líneas finales >5000 chars para verificar seek + conservación de la cola reciente
+        var logSb = new StringBuilder();
+        for (int i = 0; i < 1500; i++)
+        {
+            logSb.AppendLine($"OLD_LINE_{i:D4} padding_text_0123456789_0123456789_0123456789");
+        }
+        for (int i = 0; i < 30; i++)
+        {
+            logSb.AppendLine($"RECENT_{i:D2} path=C:\\Users\\IsraelChueke\\AppData\\Local\\LockSuite token=secret_log_tok_{i} " + new string('z', 250));
+        }
+        logSb.AppendLine("FINAL_RECENT_MARKER_OK");
+        File.WriteAllText(Path.Combine(logsDir, "cli.log"), logSb.ToString());
+
+        using var manager = new FeedbackManager(
+            NullLogger<FeedbackManager>.Instance,
+            _configManager, _wfpManager, _dnsResolver, _learningManager)
+        {
+            LogsDirectoryOverride = logsDir
+        };
+
+        string diag = manager.BuildDiagnostics(new FeedbackRequestDto
+        {
+            Message = "diag",
+            ClientDiagnostics = @"Ruta: C:\Users\IsraelChueke\Docs | Auth: Bearer eyJhbGciOi.abc.def | password=MiClaveSecreta123 | X-LockSuite-Feedback-Token: 4de995061b247adbec76160267e070750b4232e34e6e5780",
+            IncludeServiceDiagnostics = true
+        });
+
+        Assert.DoesNotContain("IsraelChueke", diag);
+        Assert.Contains(@"C:\Users\<user>", diag);
+        Assert.DoesNotContain("eyJhbGciOi", diag);
+        Assert.Contains("Bearer <redacted>", diag);
+        Assert.DoesNotContain("MiClaveSecreta123", diag);
+        Assert.DoesNotContain("4de995061b247adbec76160267e070750b4232e34e6e5780", diag);
+        Assert.DoesNotContain("secret_log_tok_", diag);
+
+        // Debe conservar las líneas más recientes al final del log y descartar las más viejas
+        Assert.Contains("FINAL_RECENT_MARKER_OK", diag);
+        Assert.DoesNotContain("OLD_LINE_0001", diag);
+    }
+
+    private sealed class BlockingHttpHandler : HttpMessageHandler
+    {
+        public TaskCompletionSource Started { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public bool WasDisposed { get; private set; }
+
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            Started.TrySetResult();
+            await Task.Delay(Timeout.InfiniteTimeSpan, cancellationToken);
+            return new HttpResponseMessage(HttpStatusCode.OK);
+        }
+
+        protected override void Dispose(bool disposing)
+        {
+            WasDisposed = true;
+            base.Dispose(disposing);
+        }
+    }
+
+    [Fact]
+    public async Task Dispose_ConcurrentWithSend_DoesNotThrowOrDisposeInjectedClient()
+    {
+        var blocking = new BlockingHttpHandler();
+        using var injectedClient = new HttpClient(blocking);
+        var manager = new FeedbackManager(
+            NullLogger<FeedbackManager>.Instance,
+            _configManager, _wfpManager, _dnsResolver, _learningManager, httpClient: injectedClient);
+
+        Assert.Empty(injectedClient.DefaultRequestHeaders.UserAgent);
+
+        var sendTask = manager.SendFeedbackAsync(new FeedbackRequestDto { Message = "Hola" }, CancellationToken.None);
+        await blocking.Started.Task.WaitAsync(TimeSpan.FromSeconds(5));
+
+        manager.Dispose();
+        var (ok, _, err) = await sendTask.WaitAsync(TimeSpan.FromSeconds(5));
+
+        Assert.False(ok);
+        Assert.Contains("deteniendo", err ?? "", StringComparison.OrdinalIgnoreCase);
+        Assert.False(blocking.WasDisposed);
+        Assert.Empty(injectedClient.DefaultRequestHeaders.UserAgent);
+    }
+
+    [Fact]
     public async Task SendFeedback_IpcRoundTrip_WorksWithoutTutorAuth()
     {
         var handler = new MockHttpMessageHandler((_, _) => new HttpResponseMessage(HttpStatusCode.OK)

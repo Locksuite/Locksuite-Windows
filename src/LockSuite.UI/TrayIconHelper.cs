@@ -49,6 +49,13 @@ public sealed class TrayIconHelper : IDisposable
             Visible = true,
             ContextMenuStrip = _contextMenu
         };
+        _notifyIcon.MouseClick += (_, e) =>
+        {
+            if (e.Button == System.Windows.Forms.MouseButtons.Left)
+            {
+                _onOpenRequested();
+            }
+        };
         _notifyIcon.DoubleClick += (_, _) => _onOpenRequested();
     }
 

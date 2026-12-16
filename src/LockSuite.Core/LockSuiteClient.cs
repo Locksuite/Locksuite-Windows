@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.IO.Pipes;
+using System.Runtime.CompilerServices;
 using System.Runtime.Versioning;
 using System.Security.Principal;
 using System.Text;
@@ -9,10 +10,13 @@ using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
 
+[assembly: InternalsVisibleTo("LockSuite.Core.Tests")]
+
 namespace LockSuite.Core;
 
 public sealed class LockSuiteClient
 {
+    private const int MaxFeedbackMessageChars = 4000;
     private static readonly JsonSerializerOptions JsonOpts = new() { PropertyNameCaseInsensitive = true };
     private readonly string _pipeName;
     private readonly bool _requireTrustedServer;
@@ -33,16 +37,26 @@ public sealed class LockSuiteClient
 
     public async Task<IpcResponse> SendCommandAsync(string command, string? payload = null, string? sessionToken = null, int timeoutMs = 3000)
     {
+        bool connected = false;
         try
         {
             using var pipe = new NamedPipeClientStream(".", _pipeName, PipeDirection.InOut, PipeOptions.Asynchronous);
             using var cts = new CancellationTokenSource(timeoutMs);
 
             await pipe.ConnectAsync(cts.Token).ConfigureAwait(false);
+            connected = true;
 
-            if (OperatingSystem.IsWindows() && _requireTrustedServer && !VerifyTrustedServerOwner(pipe))
+            if (OperatingSystem.IsWindows() && _requireTrustedServer)
             {
-                return IpcResponse.Fail("Servidor IPC rechazado: el proceso propietario no es SYSTEM ni Administrador");
+                var ownerCheck = VerifyTrustedServerOwner(pipe);
+                if (ownerCheck == ServerOwnerCheckResult.PipeBroken)
+                {
+                    return IpcResponse.Fail("Conexión interrumpida con el servicio");
+                }
+                if (ownerCheck == ServerOwnerCheckResult.Untrusted)
+                {
+                    return IpcResponse.Fail("Servidor IPC rechazado: el proceso propietario no es SYSTEM ni Administrador");
+                }
             }
 
             using var reader = new StreamReader(pipe, IpcEncoding, detectEncodingFromByteOrderMarks: true, bufferSize: 4096, leaveOpen: true);
@@ -66,12 +80,27 @@ public sealed class LockSuiteClient
                 return IpcResponse.Fail("Respuesta vacía del servicio");
             }
 
-            var resp = IpcResponse.Deserialize(resJson);
-            return resp ?? IpcResponse.Fail("No se pudo deserializar la respuesta");
+            try
+            {
+                var resp = IpcResponse.Deserialize(resJson);
+                return resp ?? IpcResponse.Fail("No se pudo deserializar la respuesta");
+            }
+            catch (JsonException)
+            {
+                return IpcResponse.Fail("No se pudo deserializar la respuesta");
+            }
         }
         catch (Exception ex) when (ex is TimeoutException or OperationCanceledException)
         {
-            return IpcResponse.Fail("Tiempo de espera agotado al conectar con el servicio");
+            return IpcResponse.Fail(connected
+                ? "El servicio tardó demasiado en responder"
+                : "No se pudo conectar con el servicio (tiempo de espera agotado)");
+        }
+        catch (Exception ex) when (ex is IOException or ObjectDisposedException)
+        {
+            return IpcResponse.Fail(connected
+                ? "Conexión interrumpida con el servicio"
+                : $"No se pudo conectar al servicio LockSuite: {ex.Message}");
         }
         catch (Exception ex)
         {
@@ -87,7 +116,17 @@ public sealed class LockSuiteClient
         var resp = await SendCommandAsync("GetStatus");
         if (resp.Success && !string.IsNullOrEmpty(resp.Payload))
         {
-            return (JsonSerializer.Deserialize<ServiceStatusDto>(resp.Payload, JsonOpts), null);
+            try
+            {
+                var status = JsonSerializer.Deserialize<ServiceStatusDto>(resp.Payload, JsonOpts);
+                return status is not null
+                    ? (status, null)
+                    : (null, "No se pudo deserializar el estado del servicio");
+            }
+            catch (JsonException ex)
+            {
+                return (null, $"Respuesta de estado inválida: {ex.Message}");
+            }
         }
         return (null, resp.ErrorMessage);
     }
@@ -97,19 +136,63 @@ public sealed class LockSuiteClient
         var resp = await SendCommandAsync("GetConfig");
         if (resp.Success && !string.IsNullOrEmpty(resp.Payload))
         {
-            return WhitelistConfig.FromJson(resp.Payload);
+            try
+            {
+                return WhitelistConfig.FromJson(resp.Payload);
+            }
+            catch (JsonException)
+            {
+                return null;
+            }
         }
         return null;
     }
 
     public async Task<List<BlockedDomainEvent>> GetRecentBlockedAsync()
+        => (await GetRecentBlockedDetailedAsync()).Items;
+
+    public async Task<(bool Success, List<BlockedDomainEvent> Items, string? Error)> GetRecentBlockedDetailedAsync(int timeoutMs = 3000)
     {
-        var resp = await SendCommandAsync("GetRecentBlocked");
-        if (resp.Success && !string.IsNullOrEmpty(resp.Payload))
+        var resp = await SendCommandAsync("GetRecentBlocked", timeoutMs: timeoutMs);
+        if (!resp.Success)
         {
-            return JsonSerializer.Deserialize<List<BlockedDomainEvent>>(resp.Payload, JsonOpts) ?? new();
+            return (false, new(), resp.ErrorMessage);
         }
-        return new();
+        if (string.IsNullOrEmpty(resp.Payload))
+        {
+            return (true, new(), null);
+        }
+        try
+        {
+            var items = JsonSerializer.Deserialize<List<BlockedDomainEvent>>(resp.Payload, JsonOpts) ?? new();
+            return (true, items, null);
+        }
+        catch (JsonException ex)
+        {
+            return (false, new(), $"No se pudo deserializar la lista de bloqueados: {ex.Message}");
+        }
+    }
+
+    public async Task<(bool Success, UpdateStatusDto? Status, string? Error)> TriggerUpdateCheckAsync(int timeoutMs = 5000)
+    {
+        var resp = await SendCommandAsync("CheckForUpdates", timeoutMs: timeoutMs);
+        if (!resp.Success)
+        {
+            return (false, null, resp.ErrorMessage);
+        }
+        if (string.IsNullOrWhiteSpace(resp.Payload))
+        {
+            return (true, null, null);
+        }
+        try
+        {
+            var dto = JsonSerializer.Deserialize<UpdateStatusDto>(resp.Payload, JsonOpts);
+            return (true, dto, null);
+        }
+        catch (JsonException ex)
+        {
+            return (false, null, $"No se pudo deserializar el estado de actualización: {ex.Message}");
+        }
     }
 
     public async Task<bool> ClearRecentBlockedAsync(string sessionToken)
@@ -144,9 +227,18 @@ public sealed class LockSuiteClient
 
     public async Task<(bool Success, string? Error)> ChangePasswordAsync(string oldPassword, string newPassword, string sessionToken)
     {
+        var res = await ChangePasswordDetailedAsync(oldPassword, newPassword, sessionToken);
+        return (res.Success, res.Error);
+    }
+
+    public async Task<(bool Success, bool Unauthorized, string? Error)> ChangePasswordDetailedAsync(
+        string oldPassword,
+        string newPassword,
+        string? sessionToken,
+        int timeoutMs = 5000)
+    {
         string payload = JsonSerializer.Serialize(new AuthRequestDto { Password = oldPassword, NewPassword = newPassword });
-        var resp = await SendCommandAsync("ChangePassword", payload: payload, sessionToken: sessionToken);
-        return (resp.Success, resp.ErrorMessage);
+        return ToDetailedResult(await SendCommandAsync("ChangePassword", payload: payload, sessionToken: sessionToken, timeoutMs: timeoutMs));
     }
 
     public async Task<bool> TogglePackAsync(string packName, bool enabled, string sessionToken)
@@ -167,6 +259,12 @@ public sealed class LockSuiteClient
         return ToDetailedResult(await SendCommandAsync("AddDomain", payload: payload, sessionToken: sessionToken));
     }
 
+    public async Task<(bool Success, bool Unauthorized, string? Error)> AddBlockedDomainDetailedAsync(string domain, string? sessionToken, int timeoutMs = 3000)
+    {
+        string payload = JsonSerializer.Serialize(new AddDomainDto { Domain = domain });
+        return ToDetailedResult(await SendCommandAsync("AddBlockedDomain", payload: payload, sessionToken: sessionToken, timeoutMs: timeoutMs));
+    }
+
     public async Task<bool> RemoveDomainAsync(string domain, string sessionToken)
         => (await RemoveDomainDetailedAsync(domain, sessionToken)).Success;
 
@@ -184,8 +282,18 @@ public sealed class LockSuiteClient
 
     public async Task<string> TestWfpAsync(string sessionToken)
     {
-        var resp = await SendCommandAsync("TestWfp", sessionToken: sessionToken);
-        return resp.Success ? (resp.Payload ?? "Test iniciado") : (resp.ErrorMessage ?? "Error");
+        var res = await TestWfpDetailedAsync(sessionToken);
+        return res.Success ? (res.Output ?? "Test iniciado") : (res.Error ?? "Error");
+    }
+
+    public async Task<(bool Success, bool Unauthorized, string? Output, string? Error)> TestWfpDetailedAsync(string? sessionToken, int timeoutMs = 5000)
+    {
+        var resp = await SendCommandAsync("TestWfp", sessionToken: sessionToken, timeoutMs: timeoutMs);
+        if (resp.Success)
+        {
+            return (true, false, resp.Payload, null);
+        }
+        return (false, IsUnauthorizedError(resp.ErrorMessage), null, resp.ErrorMessage);
     }
 
     public async Task<bool> SetLearningModeAsync(bool enabled, string sessionToken)
@@ -230,7 +338,7 @@ public sealed class LockSuiteClient
             if (resp.Payload.TrimStart().StartsWith('{'))
             {
                 try { dto = JsonSerializer.Deserialize<StartCaptivePortalResultDto>(resp.Payload, JsonOpts); }
-                catch { }
+                catch (JsonException) { }
             }
             else if (int.TryParse(resp.Payload, out int count))
             {
@@ -246,28 +354,56 @@ public sealed class LockSuiteClient
     public async Task<(bool Success, bool Unauthorized, string? Error)> EndCaptivePortalDetailedAsync(string? sessionToken = null)
         => ToDetailedResult(await SendCommandAsync("EndCaptivePortal", sessionToken: sessionToken));
 
+    private static bool IsUnauthorizedError(string? errorMessage)
+        => string.Equals(errorMessage, "No autorizado", StringComparison.OrdinalIgnoreCase);
+
     private static (bool Success, bool Unauthorized, string? Error) ToDetailedResult(IpcResponse resp)
     {
         if (resp.Success) return (true, false, null);
-        bool unauthorized = string.Equals(resp.ErrorMessage, "No autorizado", StringComparison.OrdinalIgnoreCase);
-        return (false, unauthorized, resp.ErrorMessage);
+        return (false, IsUnauthorizedError(resp.ErrorMessage), resp.ErrorMessage);
+    }
+
+    internal enum ServerOwnerCheckResult
+    {
+        Trusted,
+        Untrusted,
+        PipeBroken
     }
 
     [SupportedOSPlatform("windows")]
-    private static bool VerifyTrustedServerOwner(NamedPipeClientStream pipe)
+    private static ServerOwnerCheckResult VerifyTrustedServerOwner(NamedPipeClientStream pipe)
     {
         try
         {
             var security = pipe.GetAccessControl();
             var owner = security.GetOwner(typeof(SecurityIdentifier)) as SecurityIdentifier;
-            if (owner is null) return false;
-            return owner.IsWellKnown(WellKnownSidType.LocalSystemSid)
-                || owner.IsWellKnown(WellKnownSidType.BuiltinAdministratorsSid);
+            return IsTrustedServerOwnerSid(owner)
+                ? ServerOwnerCheckResult.Trusted
+                : ServerOwnerCheckResult.Untrusted;
+        }
+        catch (Exception ex) when (ex is IOException or ObjectDisposedException)
+        {
+            return ServerOwnerCheckResult.PipeBroken;
         }
         catch
         {
-            return false;
+            return ServerOwnerCheckResult.Untrusted;
         }
+    }
+
+    [SupportedOSPlatform("windows")]
+    internal static bool IsTrustedServerOwnerSid(SecurityIdentifier? owner)
+    {
+        if (owner is null) return false;
+        if (owner.IsWellKnown(WellKnownSidType.LocalSystemSid)
+            || owner.IsWellKnown(WellKnownSidType.BuiltinAdministratorsSid))
+        {
+            return true;
+        }
+
+        // Cuenta Administrador integrada de máquina/dominio (RID -500)
+        return owner.AccountDomainSid != null
+            && owner.Value.EndsWith("-500", StringComparison.Ordinal);
     }
 
     // ----------------- Modo de prueba (trial) -----------------
@@ -277,7 +413,14 @@ public sealed class LockSuiteClient
         var resp = await SendCommandAsync("GetTrialStatus");
         if (resp.Success && !string.IsNullOrEmpty(resp.Payload))
         {
-            return JsonSerializer.Deserialize<TrialStatusDto>(resp.Payload, JsonOpts);
+            try
+            {
+                return JsonSerializer.Deserialize<TrialStatusDto>(resp.Payload, JsonOpts);
+            }
+            catch (JsonException)
+            {
+                return null;
+            }
         }
         return null;
     }
@@ -286,9 +429,17 @@ public sealed class LockSuiteClient
     /// El token solo es necesario si la prueba fue configurada con "pedir contraseña del tutor para quitar".</summary>
     public async Task<(bool Success, string? Error)> DecideTrialAsync(bool keep, string? sessionToken = null)
     {
+        var res = await DecideTrialDetailedAsync(keep, sessionToken);
+        return (res.Success, res.Error);
+    }
+
+    public async Task<(bool Success, bool Unauthorized, string? Error)> DecideTrialDetailedAsync(
+        bool keep,
+        string? sessionToken = null,
+        int timeoutMs = 5000)
+    {
         string payload = JsonSerializer.Serialize(new TrialDecisionDto { Keep = keep });
-        var resp = await SendCommandAsync("DecideTrial", payload: payload, sessionToken: sessionToken);
-        return (resp.Success, resp.ErrorMessage);
+        return ToDetailedResult(await SendCommandAsync("DecideTrial", payload: payload, sessionToken: sessionToken, timeoutMs: timeoutMs));
     }
 
     /// <summary>Inicia/reinicia un período de prueba desde la GUI (requiere tutor autenticado).</summary>
@@ -311,40 +462,10 @@ public sealed class LockSuiteClient
         FeedbackRequestDto request,
         int timeoutMs = 25_000)
     {
-        if (request == null) return (false, null, "El reporte está vacío.");
-
-        string payload = JsonSerializer.Serialize(request);
-        int envelopeBytes = IpcEncoding.GetByteCount(IpcRequest.Serialize(new IpcRequest
+        var (ok, payload, prepError) = PrepareFeedbackPayload(request);
+        if (!ok || payload == null)
         {
-            Command = "SendFeedback",
-            Payload = payload
-        }));
-
-        if (envelopeBytes > IpcConstants.MaxRequestLineChars - 256 && !string.IsNullOrEmpty(request.ClientDiagnostics))
-        {
-            int overflow = envelopeBytes - (IpcConstants.MaxRequestLineChars - 512);
-            int targetDiagLen = Math.Max(0, request.ClientDiagnostics.Length - overflow);
-            var trimmed = new FeedbackRequestDto
-            {
-                Message = request.Message,
-                Contact = request.Contact,
-                AppVersion = request.AppVersion,
-                OsVersion = request.OsVersion,
-                ScreenshotBase64 = request.ScreenshotBase64,
-                ClientDiagnostics = targetDiagLen > 0 ? request.ClientDiagnostics[..targetDiagLen] : null,
-                IncludeServiceDiagnostics = request.IncludeServiceDiagnostics
-            };
-            payload = JsonSerializer.Serialize(trimmed);
-            envelopeBytes = IpcEncoding.GetByteCount(IpcRequest.Serialize(new IpcRequest
-            {
-                Command = "SendFeedback",
-                Payload = payload
-            }));
-        }
-
-        if (envelopeBytes > IpcConstants.MaxRequestLineChars)
-        {
-            return (false, null, "El reporte con la captura supera el tamaño máximo del canal interno. Guardalo como .zip local.");
+            return (false, null, prepError ?? "El reporte está vacío.");
         }
 
         var resp = await SendCommandAsync("SendFeedback", payload: payload, timeoutMs: timeoutMs);
@@ -357,8 +478,97 @@ public sealed class LockSuiteClient
         if (!string.IsNullOrWhiteSpace(resp.Payload))
         {
             try { dto = JsonSerializer.Deserialize<FeedbackResultDto>(resp.Payload, JsonOpts); }
-            catch { }
+            catch (JsonException) { }
         }
         return (true, dto, null);
+    }
+
+    internal static (bool Success, string? Payload, string? Error) PrepareFeedbackPayload(FeedbackRequestDto? request)
+    {
+        if (request == null) return (false, null, "El reporte está vacío.");
+
+        string msg = request.Message ?? "";
+        if (msg.Length > MaxFeedbackMessageChars)
+        {
+            msg = msg[..AdjustForSurrogateBoundary(msg, MaxFeedbackMessageChars)];
+        }
+
+        var working = new FeedbackRequestDto
+        {
+            Message = msg,
+            Contact = request.Contact,
+            AppVersion = request.AppVersion,
+            OsVersion = request.OsVersion,
+            ScreenshotBase64 = request.ScreenshotBase64,
+            ClientDiagnostics = request.ClientDiagnostics,
+            IncludeServiceDiagnostics = request.IncludeServiceDiagnostics
+        };
+
+        int maxEnvelopeBytes = IpcConstants.MaxRequestLineChars - 2; // reserva para "\r\n"
+        (string payload, int envelopeBytes) = MeasureFeedbackEnvelope(working);
+
+        if (envelopeBytes > maxEnvelopeBytes && !string.IsNullOrEmpty(working.ClientDiagnostics))
+        {
+            string origDiag = working.ClientDiagnostics;
+            working.ClientDiagnostics = null;
+            (string bestPayload, int bestBytes) = MeasureFeedbackEnvelope(working);
+
+            if (bestBytes > maxEnvelopeBytes)
+            {
+                return (false, null, "El reporte con la captura supera el tamaño máximo del canal interno. Guardalo como .zip local.");
+            }
+
+            int lo = 1;
+            int hi = origDiag.Length - 1;
+            while (lo <= hi)
+            {
+                int mid = lo + (hi - lo) / 2;
+                int cut = AdjustForSurrogateBoundary(origDiag, mid);
+                working.ClientDiagnostics = cut > 0 ? origDiag[..cut] : null;
+                (string candPayload, int candBytes) = MeasureFeedbackEnvelope(working);
+                if (candBytes <= maxEnvelopeBytes)
+                {
+                    bestPayload = candPayload;
+                    bestBytes = candBytes;
+                    lo = mid + 1;
+                }
+                else
+                {
+                    hi = cut < mid && cut > lo ? cut - 1 : mid - 1;
+                }
+            }
+
+            payload = bestPayload;
+            envelopeBytes = bestBytes;
+        }
+
+        if (envelopeBytes > maxEnvelopeBytes)
+        {
+            return (false, null, "El reporte con la captura supera el tamaño máximo del canal interno. Guardalo como .zip local.");
+        }
+
+        return (true, payload, null);
+    }
+
+    private static (string Payload, int EnvelopeBytes) MeasureFeedbackEnvelope(FeedbackRequestDto dto)
+    {
+        string payload = JsonSerializer.Serialize(dto);
+        int bytes = IpcEncoding.GetByteCount(IpcRequest.Serialize(new IpcRequest
+        {
+            Command = "SendFeedback",
+            Payload = payload
+        }));
+        return (payload, bytes);
+    }
+
+    private static int AdjustForSurrogateBoundary(string s, int len)
+    {
+        if (len <= 0) return 0;
+        if (len >= s.Length) return s.Length;
+        if (char.IsHighSurrogate(s[len - 1]) && char.IsLowSurrogate(s[len]))
+        {
+            return len - 1;
+        }
+        return len;
     }
 }

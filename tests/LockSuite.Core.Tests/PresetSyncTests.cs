@@ -342,4 +342,72 @@ public class PresetSyncTests
         Assert.False(Pack(cfg, Presets.IdArca).Enabled);
         Assert.False(Pack(cfg, Presets.IdMiArgentina).Enabled);
     }
+
+    [Fact]
+    public void Apply_NormalizesUnknownIdBuiltInFlagAndExcluded_AndDisambiguatesCustomNameCollisions()
+    {
+        var cfg = Presets.DefaultConfig();
+        cfg.Packs.Add(new DomainPack
+        {
+            Id = "obsolete-unknown-id",
+            Name = "Gmail",
+            BuiltIn = true,
+            Enabled = true,
+            Domains = { "custom1.com" },
+            Excluded = { "algo.com" }
+        });
+        cfg.Packs.Add(new DomainPack
+        {
+            Id = null,
+            Name = "MiGrupo",
+            BuiltIn = true,
+            Blocks = false,
+            Enabled = true,
+            Domains = { "uno.com" },
+            Excluded = { "x.com" }
+        });
+        cfg.Packs.Add(new DomainPack
+        {
+            Id = null,
+            Name = "migrupo",
+            BuiltIn = false,
+            Blocks = false,
+            Enabled = false,
+            Domains = { "dos.com" }
+        });
+        // Mismo nombre pero Blocks=true (no colisiona con Blocks=false)
+        cfg.Packs.Add(new DomainPack
+        {
+            Id = null,
+            Name = "MiGrupo",
+            BuiltIn = false,
+            Blocks = true,
+            Enabled = true,
+            Domains = { "malo.com" }
+        });
+
+        Assert.True(PresetSync.Apply(cfg));
+
+        var renamedPresetMatch = cfg.Packs.Single(p => p.Domains.Contains("custom1.com"));
+        Assert.Null(renamedPresetMatch.Id);
+        Assert.False(renamedPresetMatch.BuiltIn);
+        Assert.Empty(renamedPresetMatch.Excluded);
+        Assert.Equal("Gmail (personalizado)", renamedPresetMatch.Name);
+
+        var allowPacks = cfg.Packs.Where(p => p.Id is null && !p.Blocks && p.Name.StartsWith("MiGrupo", System.StringComparison.OrdinalIgnoreCase)).ToList();
+        Assert.Equal(2, allowPacks.Count);
+        Assert.Equal(2, allowPacks.Select(p => p.Name).Distinct(System.StringComparer.OrdinalIgnoreCase).Count());
+        Assert.All(allowPacks, p =>
+        {
+            Assert.Null(p.Id);
+            Assert.False(p.BuiltIn);
+            Assert.Empty(p.Excluded);
+        });
+
+        var blockPack = cfg.Packs.Single(p => p.Id is null && p.Blocks && p.Domains.Contains("malo.com"));
+        Assert.Equal("MiGrupo", blockPack.Name);
+
+        // Idempotente en segunda llamada
+        Assert.False(PresetSync.Apply(cfg));
+    }
 }

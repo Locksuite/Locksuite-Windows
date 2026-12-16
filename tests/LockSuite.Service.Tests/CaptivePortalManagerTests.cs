@@ -451,4 +451,296 @@ public class CaptivePortalManagerTests
         manager.End();
         Assert.Null(manager.LastDetectedPortalUrl);
     }
+
+    [Fact]
+    public async Task ProbePortalChainAsync_BlocksArbitraryThirdPartyFormAction_AllowsSameParentDomain()
+    {
+        var wfp = new MockWfpManager();
+        var dns = new DnsConfigurator(NullLogger<DnsConfigurator>.Instance);
+        var portalIp = IPAddress.Parse("200.115.195.10");
+        var siblingIp = IPAddress.Parse("200.115.195.25");
+        var thirdPartyIp = IPAddress.Parse("93.184.216.34");
+
+        using var manager = new CaptivePortalManager(
+            NullLogger<CaptivePortalManager>.Instance,
+            wfp,
+            dns,
+            isDnsListening: () => false,
+            localAddressProvider: () => new[] { IPAddress.Parse("10.0.0.1") });
+
+        manager.Start(5);
+
+        var handler = new StubHttpHandler(req =>
+        {
+            if (req.RequestUri!.Host == "www.msftconnecttest.com")
+            {
+                var r = new HttpResponseMessage(HttpStatusCode.Found);
+                r.Headers.Location = new Uri("https://accesowifi.telecentro.net.ar/login");
+                return r;
+            }
+            if (req.RequestUri.Host == "accesowifi.telecentro.net.ar")
+            {
+                string html = """
+                    <html><body>
+                    <form action="https://tercero-arbitrario.com/steal" method="post"></form>
+                    <form action=https://auth.telecentro.net.ar:8443/submit method=post></form>
+                    </body></html>
+                    """;
+                return new HttpResponseMessage(HttpStatusCode.OK)
+                {
+                    Content = new StringContent(html, Encoding.UTF8, "text/html")
+                };
+            }
+            return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent("ok") };
+        });
+
+        using var http = new HttpClient(handler);
+        var outcome = await manager.ProbePortalChainAsync(
+            http,
+            "http://www.msftconnecttest.com/connecttest.txt",
+            (host, _) => Task.FromResult(host switch
+            {
+                "accesowifi.telecentro.net.ar" => new[] { portalIp },
+                "auth.telecentro.net.ar" => new[] { siblingIp },
+                "tercero-arbitrario.com" => new[] { thirdPartyIp },
+                _ => Array.Empty<IPAddress>()
+            }),
+            CancellationToken.None);
+
+        Assert.Equal(CaptivePortalManager.PortalProbeOutcome.DetectedPortalRedirect, outcome);
+        Assert.DoesNotContain(wfp.AllowedIpPorts, x => x.Ip.Equals(thirdPartyIp));
+        Assert.Contains((siblingIp, (ushort)80, WfpConstants.IPPROTO_TCP), wfp.AllowedIpPorts);
+        Assert.Contains((siblingIp, (ushort)443, WfpConstants.IPPROTO_TCP), wfp.AllowedIpPorts);
+        Assert.Contains((siblingIp, (ushort)8443, WfpConstants.IPPROTO_TCP), wfp.AllowedIpPorts);
+    }
+
+    [Theory]
+    [InlineData("duckduckgo.com", true)]
+    [InlineData("search.yahoo.com", true)]
+    [InlineData("chatgpt.com", true)]
+    [InlineData("openai.com", true)]
+    [InlineData("claude.ai", true)]
+    [InlineData("perplexity.ai", true)]
+    [InlineData("copilot.microsoft.com", true)]
+    [InlineData("gemini.google.com", true)]
+    [InlineData("www.google.es", true)]
+    [InlineData("www.google.co.uk", true)]
+    [InlineData("www.google.com.br", true)]
+    [InlineData("accesowifi.telecentro.net.ar", false)]
+    public void IsBlockedPortalDestination_BlocksSearchEnginesAiAndGoogleVariants(string host, bool expectedBlocked)
+    {
+        var wfp = new MockWfpManager();
+        var dns = new DnsConfigurator(NullLogger<DnsConfigurator>.Instance);
+        using var manager = new CaptivePortalManager(NullLogger<CaptivePortalManager>.Instance, wfp, dns);
+
+        Assert.Equal(expectedBlocked, manager.IsBlockedPortalDestination(host));
+    }
+
+    [Fact]
+    public async Task ProbePortalChainAsync_Direct200HtmlPortalAtHop0_DetectsPortalAndAllowsSameHost()
+    {
+        var wfp = new MockWfpManager();
+        var dns = new DnsConfigurator(NullLogger<DnsConfigurator>.Instance);
+        var ncsiIp = IPAddress.Parse("200.10.20.30");
+
+        using var manager = new CaptivePortalManager(
+            NullLogger<CaptivePortalManager>.Instance,
+            wfp,
+            dns,
+            isDnsListening: () => false,
+            localAddressProvider: () => new[] { IPAddress.Parse("10.0.0.1") });
+
+        manager.Start(5);
+
+        var handler = new StubHttpHandler(_ => new HttpResponseMessage(HttpStatusCode.OK)
+        {
+            Content = new StringContent(
+                "<html><body><h1>WiFi Login</h1><form action=\"/accept\" method=\"post\"></form></body></html>",
+                Encoding.UTF8,
+                "text/html")
+        });
+
+        using var http = new HttpClient(handler);
+        var outcome = await manager.ProbePortalChainAsync(
+            http,
+            "http://www.msftconnecttest.com/connecttest.txt",
+            (host, _) => Task.FromResult(host == "www.msftconnecttest.com" ? new[] { ncsiIp } : Array.Empty<IPAddress>()),
+            CancellationToken.None);
+
+        Assert.Equal(CaptivePortalManager.PortalProbeOutcome.DetectedPortalRedirect, outcome);
+        Assert.Equal("http://www.msftconnecttest.com/connecttest.txt", manager.LastDetectedPortalUrl);
+        Assert.Contains((ncsiIp, (ushort)80, WfpConstants.IPPROTO_TCP), wfp.AllowedIpPorts);
+        Assert.Contains((ncsiIp, (ushort)443, WfpConstants.IPPROTO_TCP), wfp.AllowedIpPorts);
+    }
+
+    [Theory]
+    [InlineData("http://127.0.0.1/admin")]
+    [InlineData("http://[::1]/admin")]
+    [InlineData("http://localhost:8080/login")]
+    [InlineData("http://169.254.169.254/latest/meta-data/")]
+    [InlineData("http://0.0.0.0/")]
+    [InlineData("http://224.0.0.1/")]
+    public async Task ProbePortalChainAsync_BlocksSsrfRedirectDestinations(string ssrfTarget)
+    {
+        var wfp = new MockWfpManager();
+        var dns = new DnsConfigurator(NullLogger<DnsConfigurator>.Instance);
+        using var manager = new CaptivePortalManager(
+            NullLogger<CaptivePortalManager>.Instance,
+            wfp,
+            dns,
+            isDnsListening: () => false,
+            localAddressProvider: () => new[] { IPAddress.Parse("10.0.0.1") });
+
+        manager.Start(5);
+
+        bool calledTarget = false;
+        var handler = new StubHttpHandler(req =>
+        {
+            if (req.RequestUri!.Host == "www.msftconnecttest.com")
+            {
+                var r = new HttpResponseMessage(HttpStatusCode.Found);
+                r.Headers.Location = new Uri(ssrfTarget);
+                return r;
+            }
+            calledTarget = true;
+            return new HttpResponseMessage(HttpStatusCode.OK);
+        });
+
+        using var http = new HttpClient(handler);
+        var outcome = await manager.ProbePortalChainAsync(
+            http,
+            "http://www.msftconnecttest.com/connecttest.txt",
+            (_, _) => Task.FromResult(new[] { IPAddress.Parse("127.0.0.1") }),
+            CancellationToken.None);
+
+        Assert.Equal(CaptivePortalManager.PortalProbeOutcome.NoRedirect, outcome);
+        Assert.False(calledTarget);
+        Assert.Empty(wfp.AllowedIpPorts);
+    }
+
+    [Fact]
+    public async Task ProbePortalChainAsync_BlocksDnsRebindingToLoopbackOrMetadataIp()
+    {
+        var wfp = new MockWfpManager();
+        var dns = new DnsConfigurator(NullLogger<DnsConfigurator>.Instance);
+        using var manager = new CaptivePortalManager(
+            NullLogger<CaptivePortalManager>.Instance,
+            wfp,
+            dns,
+            isDnsListening: () => false,
+            localAddressProvider: () => new[] { IPAddress.Parse("10.0.0.1") });
+
+        manager.Start(5);
+
+        var handler = new StubHttpHandler(_ =>
+        {
+            var r = new HttpResponseMessage(HttpStatusCode.Found);
+            r.Headers.Location = new Uri("http://rebind.portal.test/login");
+            return r;
+        });
+
+        using var http = new HttpClient(handler);
+        var outcome = await manager.ProbePortalChainAsync(
+            http,
+            "http://www.msftconnecttest.com/connecttest.txt",
+            (host, _) => Task.FromResult(host == "rebind.portal.test"
+                ? new[] { IPAddress.Loopback, IPAddress.Parse("169.254.169.254") }
+                : Array.Empty<IPAddress>()),
+            CancellationToken.None);
+
+        Assert.Equal(CaptivePortalManager.PortalProbeOutcome.NoRedirect, outcome);
+        Assert.Empty(wfp.AllowedIpPorts);
+    }
+
+    [Fact]
+    public void ExtractReferencedEndpoints_AndHtmlRedirect_SupportNonStandardPortsAndUnquotedAttributes()
+    {
+        var baseUri = new Uri("http://www.msftconnecttest.com/connecttest.txt");
+        string metaHtml = "<html><head><meta http-equiv=refresh content=0;url=https://portal.hotel.com:8443/welcome></head></html>";
+        var extracted = CaptivePortalManager.TryExtractHtmlRedirectUrl(metaHtml, baseUri);
+        Assert.NotNull(extracted);
+        Assert.Equal("https://portal.hotel.com:8443/welcome", extracted!.ToString());
+
+        string refsHtml = """
+            <script src=https://cdn.hotel.com:9443/app.js></script>
+            <img src="https://cdn.hotel.com/logo.png">
+            """;
+        var endpoints = CaptivePortalManager.ExtractReferencedEndpoints(refsHtml, extracted);
+        Assert.Contains(("cdn.hotel.com", (ushort?)9443), endpoints);
+        Assert.Contains(("cdn.hotel.com", (ushort?)null), endpoints);
+    }
+
+    private sealed class ZeroRuleWfpManager : IWfpManager
+    {
+        public bool IsActive => true;
+        public bool IsSimulationMode => true;
+        public bool IsDynamicSessionActive => false;
+        public int ActiveDynamicRulesCount => 0;
+        public bool AllowLocalNetwork => false;
+        public void Initialize(bool failClosed) { }
+        public void Initialize(bool failClosed, bool allowLocalNetwork) { }
+        public void SetAllowLocalNetwork(bool enabled) { }
+        public ulong AllowIpTemporary(IPAddress ip, TimeSpan duration) => 0;
+        public ulong AllowIpPortTemporary(IPAddress ip, ushort remotePort, byte protocol, TimeSpan duration) => 0;
+        public void RemoveDynamicRule(ulong filterId) { }
+        public void RemoveDynamicRules(IEnumerable<ulong> filterIds) { }
+        public void RemoveAllDynamicRules() { }
+        public void Rollback() { }
+        public void StartAutoRollback(TimeSpan timeout, Action? onRollback = null) { }
+        public void CancelAutoRollback() { }
+        public string RunHealthCheck() => "OK";
+        public void Dispose() { }
+    }
+
+    [Fact]
+    public void Start_WhenAllWfpRulesReturnZero_DoesNotActivate()
+    {
+        var wfp = new ZeroRuleWfpManager();
+        var dns = new DnsConfigurator(NullLogger<DnsConfigurator>.Instance);
+        using var manager = new CaptivePortalManager(
+            NullLogger<CaptivePortalManager>.Instance,
+            wfp,
+            dns,
+            isDnsListening: () => false,
+            localAddressProvider: () => new[] { IPAddress.Parse("192.168.1.1") });
+
+        int opened = manager.Start(5);
+        Assert.Equal(0, opened);
+        Assert.False(manager.IsActive);
+    }
+
+    [Fact]
+    public void ConcurrentStartEndStart_DoesNotThrowOrLeakState()
+    {
+        var wfp = new MockWfpManager();
+        var dns = new DnsConfigurator(NullLogger<DnsConfigurator>.Instance);
+        using var manager = new CaptivePortalManager(
+            NullLogger<CaptivePortalManager>.Instance,
+            wfp,
+            dns,
+            isDnsListening: () => false,
+            localAddressProvider: () => new[] { IPAddress.Parse("192.168.1.1") });
+
+        for (int i = 0; i < 3; i++)
+        {
+            Assert.Equal(1, manager.Start(5));
+            Assert.True(manager.IsActive);
+            manager.End();
+            Assert.False(manager.IsActive);
+            Assert.Equal(1, manager.Start(5));
+            Assert.True(manager.IsActive);
+        }
+
+        manager.End();
+        Assert.False(manager.IsActive);
+    }
+
+    [Theory]
+    [InlineData("vEthernet (WSL)", true)]
+    [InlineData("WSL (Hyper-V firewall)", true)]
+    [InlineData("DockerNAT", true)]
+    [InlineData("Wi-Fi", false)]
+    [InlineData("Intel(R) Wi-Fi 6 AX201", false)]
+    public void IsVirtualInterfaceName_DetectsVirtualAdapters(string name, bool expected)
+        => Assert.Equal(expected, CaptivePortalManager.IsVirtualInterfaceName(name));
 }

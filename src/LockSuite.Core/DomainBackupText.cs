@@ -95,9 +95,10 @@ public static class DomainBackupText
         foreach (var p in packs.Where(p => !p.BuiltIn && !p.Blocks))
         {
             string state = p.Enabled ? "ACTIVO" : "INACTIVO";
+            string escapedName = EscapePackField(p.Name);
             foreach (var d in (p.Domains ?? new List<string>()).Where(x => !string.IsNullOrWhiteSpace(x)))
             {
-                sb.AppendLine($"{p.Name} | {d.Trim()} | {state}");
+                sb.AppendLine($"{escapedName} | {d.Trim()} | {state}");
             }
         }
         sb.AppendLine();
@@ -113,20 +114,32 @@ public static class DomainBackupText
         }
         sb.AppendLine();
 
+        var builtInKosherDefaults = new HashSet<string>(
+            Presets.Find(Presets.IdKosherBlock)?.Domains.Select(DomainMatcher.Normalize) ?? Array.Empty<string>(),
+            StringComparer.OrdinalIgnoreCase);
+
         sb.AppendLine($"[{SectionProhibited}]");
         sb.AppendLine("# Dominios PROHIBIDOS (bloqueo fijo kosher + bloqueos personalizados):");
         foreach (var p in packs.Where(p => p.Blocks))
         {
             sb.AppendLine($"# --- {p.Name} ({(p.Enabled ? "ACTIVO" : "INACTIVO")}) ---");
+            string escapedName = EscapePackField(p.Name);
             foreach (var d in (p.Domains ?? new List<string>()).Where(x => !string.IsNullOrWhiteSpace(x)))
             {
                 if (p.BuiltIn)
                 {
-                    sb.AppendLine(d.Trim());
+                    if (!p.Enabled && !builtInKosherDefaults.Contains(DomainMatcher.Normalize(d)))
+                    {
+                        sb.AppendLine($"{escapedName} | {d.Trim()} | INACTIVO");
+                    }
+                    else
+                    {
+                        sb.AppendLine(d.Trim());
+                    }
                 }
                 else
                 {
-                    sb.AppendLine($"{p.Name} | {d.Trim()} | {(p.Enabled ? "ACTIVO" : "INACTIVO")}");
+                    sb.AppendLine($"{escapedName} | {d.Trim()} | {(p.Enabled ? "ACTIVO" : "INACTIVO")}");
                 }
             }
         }
@@ -163,7 +176,7 @@ public static class DomainBackupText
         var lines = content.Replace("\r\n", "\n").Replace('\r', '\n').Split('\n');
         bool hasStructuredSections = lines.Any(l =>
         {
-            string t = l.Trim();
+            string t = StripInlineComment(l).Trim();
             return t.Equals($"[{SectionActivePacks}]", StringComparison.OrdinalIgnoreCase)
                 || t.Equals($"[{SectionDisabledPacks}]", StringComparison.OrdinalIgnoreCase)
                 || t.Equals($"[{SectionBlockPacks}]", StringComparison.OrdinalIgnoreCase)
@@ -188,9 +201,18 @@ public static class DomainBackupText
         }
         cfg.FailClosed = true;
 
+        bool hasRealAllowedSections = lines.Any(l =>
+        {
+            string t = StripInlineComment(l).Trim();
+            return t.Equals($"[{SectionActivePacks}]", StringComparison.OrdinalIgnoreCase)
+                || t.Equals($"[{SectionDisabledPacks}]", StringComparison.OrdinalIgnoreCase)
+                || t.Equals($"[{SectionCustomAllowed}]", StringComparison.OrdinalIgnoreCase);
+        });
+
         var invalidPatterns = new List<string>();
         var summaryAllowedCandidates = new List<string>();
         string currentSection = "";
+        bool appliedAnything = false;
 
         var builtInKosherDefaults = new HashSet<string>(
             Presets.Find(Presets.IdKosherBlock)?.Domains.Select(DomainMatcher.Normalize) ?? Array.Empty<string>(),
@@ -202,7 +224,8 @@ public static class DomainBackupText
 
         foreach (var rawLine in lines)
         {
-            string line = StripInlineComment(rawLine).Trim();
+            bool preserveHash = currentSection is SectionCustomAllowed or SectionProhibited;
+            string line = StripInlineComment(rawLine, preserveHashBeforePipe: preserveHash).Trim();
             if (line.Length == 0) continue;
 
             if (line.StartsWith('[') && line.EndsWith(']') && line.Length > 2)
@@ -214,14 +237,21 @@ public static class DomainBackupText
             switch (currentSection)
             {
                 case SectionOptions:
-                    ParseOptionLine(line, cfg);
+                    if (ParseOptionLine(line, cfg))
+                    {
+                        appliedAnything = true;
+                    }
                     break;
 
                 case SectionActivePacks:
                 {
                     string key = line.Split('|')[0].Trim();
                     var pack = FindBuiltInPack(cfg, key);
-                    if (pack != null && !pack.Blocks) pack.Enabled = true;
+                    if (pack != null && !pack.Blocks)
+                    {
+                        pack.Enabled = true;
+                        appliedAnything = true;
+                    }
                     break;
                 }
 
@@ -229,7 +259,11 @@ public static class DomainBackupText
                 {
                     string key = line.Split('|')[0].Trim();
                     var pack = FindBuiltInPack(cfg, key);
-                    if (pack != null && !pack.Blocks) pack.Enabled = false;
+                    if (pack != null && !pack.Blocks)
+                    {
+                        pack.Enabled = false;
+                        appliedAnything = true;
+                    }
                     break;
                 }
 
@@ -243,6 +277,7 @@ public static class DomainBackupText
                         bool explicitlyInactive = parts.Length >= 3 &&
                             string.Equals(parts[2].Trim(), "INACTIVO", StringComparison.OrdinalIgnoreCase);
                         pack.Enabled = !explicitlyInactive;
+                        appliedAnything = true;
                     }
                     break;
                 }
@@ -260,9 +295,13 @@ public static class DomainBackupText
                             break;
                         }
                         var pack = FindBuiltInPack(cfg, key);
-                        if (pack != null && !pack.Excluded.Exists(x => string.Equals(DomainMatcher.Normalize(x), dom, StringComparison.OrdinalIgnoreCase)))
+                        if (pack != null)
                         {
-                            pack.Excluded.Add(dom);
+                            if (!pack.Excluded.Exists(x => string.Equals(DomainMatcher.Normalize(x), dom, StringComparison.OrdinalIgnoreCase)))
+                            {
+                                pack.Excluded.Add(dom);
+                            }
+                            appliedAnything = true;
                         }
                     }
                     break;
@@ -270,7 +309,7 @@ public static class DomainBackupText
 
                 case SectionCustomAllowed:
                 {
-                    ParseCustomPackEntry(line, Presets.CustomPackName, out string packName, out string domRaw, out bool enabled);
+                    ParseCustomPackEntry(line, Presets.CustomPackName, out string packName, out string domRaw, out bool enabled, out _);
                     string dom = DomainMatcher.Normalize(domRaw);
                     if (!DomainMatcher.IsValidPattern(dom))
                     {
@@ -278,8 +317,10 @@ public static class DomainBackupText
                         break;
                     }
 
-                    // No permitir crear paquete personalizado con nombre de paquete de fábrica
-                    if (Presets.Catalog.Any(d => string.Equals(d.Name, packName, StringComparison.OrdinalIgnoreCase)))
+                    // No permitir crear paquete personalizado con nombre/id de paquete de fábrica
+                    if (Presets.Catalog.Any(d =>
+                            string.Equals(d.Name, packName, StringComparison.OrdinalIgnoreCase) ||
+                            string.Equals(d.Id, packName, StringComparison.OrdinalIgnoreCase)))
                     {
                         packName = Presets.CustomPackName;
                     }
@@ -289,12 +330,13 @@ public static class DomainBackupText
                     {
                         target.Domains.Add(dom);
                     }
+                    appliedAnything = true;
                     break;
                 }
 
                 case SectionProhibited:
                 {
-                    ParseCustomPackEntry(line, CustomBlockedPackName, out string packName, out string domRaw, out bool enabled);
+                    ParseCustomPackEntry(line, CustomBlockedPackName, out string packName, out string domRaw, out bool enabled, out bool hasPackSeparator);
                     string dom = DomainMatcher.Normalize(domRaw);
                     if (!DomainMatcher.IsValidPattern(dom))
                     {
@@ -302,21 +344,52 @@ public static class DomainBackupText
                         break;
                     }
 
-                    // Los del bloqueo fijo de fábrica ya los gestiona kosher-block.
-                    if (!line.Contains('|') && builtInKosherDefaults.Contains(dom))
-                    {
-                        break;
-                    }
-
                     var kosherPack = FindBuiltInPack(cfg, Presets.IdKosherBlock);
-                    if (kosherPack != null && kosherPack.Domains.Exists(x => string.Equals(DomainMatcher.Normalize(x), dom, StringComparison.OrdinalIgnoreCase)))
-                    {
-                        break;
-                    }
 
-                    if (Presets.Catalog.Any(d => string.Equals(d.Name, packName, StringComparison.OrdinalIgnoreCase)))
+                    if (!hasPackSeparator)
                     {
-                        packName = CustomBlockedPackName;
+                        // Los del bloqueo fijo de fábrica ya los gestiona kosher-block.
+                        if (builtInKosherDefaults.Contains(dom))
+                        {
+                            break;
+                        }
+                        if (kosherPack != null && kosherPack.Domains.Exists(x => string.Equals(DomainMatcher.Normalize(x), dom, StringComparison.OrdinalIgnoreCase)))
+                        {
+                            break;
+                        }
+                    }
+                    else
+                    {
+                        var builtInMatch = FindBuiltInPack(cfg, packName);
+                        if (builtInMatch != null && builtInMatch.Blocks)
+                        {
+                            if (!builtInMatch.Enabled || enabled)
+                            {
+                                if (!builtInMatch.Domains.Exists(x => string.Equals(DomainMatcher.Normalize(x), dom, StringComparison.OrdinalIgnoreCase)))
+                                {
+                                    builtInMatch.Domains.Add(dom);
+                                }
+                                appliedAnything = true;
+                                break;
+                            }
+
+                            // El archivo marcaba este extra como INACTIVO pero kosher-block está activo:
+                            // conservarlo en un paquete inactivo separado sin desactivar kosher-block.
+                            var inactivePack = EnsureCustomPackWithExactState(cfg, CustomBlockedPackName + " (inactivos)", blocks: true, enabled: false);
+                            if (!inactivePack.Domains.Exists(x => string.Equals(DomainMatcher.Normalize(x), dom, StringComparison.OrdinalIgnoreCase)))
+                            {
+                                inactivePack.Domains.Add(dom);
+                            }
+                            appliedAnything = true;
+                            break;
+                        }
+
+                        if (Presets.Catalog.Any(d =>
+                                string.Equals(d.Name, packName, StringComparison.OrdinalIgnoreCase) ||
+                                string.Equals(d.Id, packName, StringComparison.OrdinalIgnoreCase)))
+                        {
+                            packName = CustomBlockedPackName;
+                        }
                     }
 
                     var target = EnsureCustomPack(cfg, packName, blocks: true, enabled: enabled);
@@ -324,11 +397,14 @@ public static class DomainBackupText
                     {
                         target.Domains.Add(dom);
                     }
+                    appliedAnything = true;
                     break;
                 }
 
                 case SectionAllAllowedSummary:
                 {
+                    if (hasRealAllowedSections) break;
+
                     string dom = DomainMatcher.Normalize(line);
                     if (!DomainMatcher.IsValidPattern(dom))
                     {
@@ -336,15 +412,29 @@ public static class DomainBackupText
                         break;
                     }
                     summaryAllowedCandidates.Add(dom);
+                    appliedAnything = true;
                     break;
                 }
             }
         }
 
+        if (!appliedAnything)
+        {
+            return new DomainBackupImportResult
+            {
+                Success = false,
+                IsFullBackup = true,
+                InvalidPatterns = invalidPatterns,
+                ErrorMessage = invalidPatterns.Count > 0
+                    ? "No se encontraron opciones, paquetes ni dominios válidos en el archivo."
+                    : "El respaldo no contiene opciones, paquetes ni dominios para importar."
+            };
+        }
+
         // Aplicar exclusions / catalog sync antes de revisar candidatos extra en el resumen legible
         PresetSync.Apply(cfg);
 
-        if (summaryAllowedCandidates.Count > 0)
+        if (!hasRealAllowedSections && summaryAllowedCandidates.Count > 0)
         {
             var alreadyCovered = new HashSet<string>(
                 cfg.Packs.Where(p => !p.Blocks && p.Enabled)
@@ -456,8 +546,8 @@ public static class DomainBackupText
             }
             else
             {
-                // Si estaba excluido de un paquete de fábrica permitidor, restituirlo; sino a Personalizados
-                var excludedPacks = cfg.Packs.FindAll(p => p.BuiltIn && !p.Blocks &&
+                // Si estaba excluido de un paquete de fábrica permitidor ACTIVO, restituirlo; sino a Personalizados
+                var excludedPacks = cfg.Packs.FindAll(p => p.BuiltIn && !p.Blocks && p.Enabled &&
                     p.Excluded.Exists(x => string.Equals(DomainMatcher.Normalize(x), dom, StringComparison.OrdinalIgnoreCase)));
                 if (excludedPacks.Count > 0)
                 {
@@ -477,7 +567,7 @@ public static class DomainBackupText
                     continue;
                 }
 
-                var customPack = EnsureCustomPack(cfg, Presets.CustomPackName, blocks: false, enabled: true);
+                var customPack = EnsureActiveCustomPackForSimpleImport(cfg, Presets.CustomPackName);
                 if (!customPack.Domains.Exists(x => string.Equals(DomainMatcher.Normalize(x), dom, StringComparison.OrdinalIgnoreCase)))
                 {
                     customPack.Domains.Add(dom);
@@ -520,20 +610,30 @@ public static class DomainBackupText
         };
     }
 
-    private static void ParseOptionLine(string line, WhitelistConfig cfg)
+    private static bool ParseOptionLine(string line, WhitelistConfig cfg)
     {
         int eq = line.IndexOf('=');
-        if (eq <= 0) return;
+        if (eq <= 0) return false;
         string key = line[..eq].Trim();
         string val = line[(eq + 1)..].Trim();
-        if (!bool.TryParse(val, out bool b)) return;
+        if (!bool.TryParse(val, out bool b)) return false;
 
         if (string.Equals(key, "AllowLocalNetwork", StringComparison.OrdinalIgnoreCase))
+        {
             cfg.AllowLocalNetwork = b;
-        else if (string.Equals(key, "SniInspectionEnabled", StringComparison.OrdinalIgnoreCase))
+            return true;
+        }
+        if (string.Equals(key, "SniInspectionEnabled", StringComparison.OrdinalIgnoreCase))
+        {
             cfg.SniInspectionEnabled = b;
-        else if (string.Equals(key, "LearningMode", StringComparison.OrdinalIgnoreCase))
+            return true;
+        }
+        if (string.Equals(key, "LearningMode", StringComparison.OrdinalIgnoreCase))
+        {
             cfg.LearningMode = b;
+            return true;
+        }
+        return false;
     }
 
     private static void ParseCustomPackEntry(
@@ -541,20 +641,94 @@ public static class DomainBackupText
         string defaultPackName,
         out string packName,
         out string domainRaw,
-        out bool enabled)
+        out bool enabled,
+        out bool hasPackSeparator)
     {
-        var parts = line.Split('|');
-        if (parts.Length == 1)
+        var parts = SplitUnescapedPipes(line);
+        if (parts.Count == 1)
         {
+            hasPackSeparator = false;
             packName = defaultPackName;
-            domainRaw = parts[0].Trim();
+            domainRaw = UnescapePackField(parts[0]).Trim();
             enabled = true;
             return;
         }
 
-        packName = string.IsNullOrWhiteSpace(parts[0]) ? defaultPackName : parts[0].Trim();
-        domainRaw = parts[1].Trim();
-        enabled = parts.Length < 3 || !string.Equals(parts[2].Trim(), "INACTIVO", StringComparison.OrdinalIgnoreCase);
+        hasPackSeparator = true;
+        string last = parts[^1].Trim();
+        if (parts.Count >= 3 &&
+            (string.Equals(last, "ACTIVO", StringComparison.OrdinalIgnoreCase) ||
+             string.Equals(last, "INACTIVO", StringComparison.OrdinalIgnoreCase)))
+        {
+            enabled = !string.Equals(last, "INACTIVO", StringComparison.OrdinalIgnoreCase);
+            domainRaw = parts[^2].Trim();
+            string rawPackName = string.Join('|', parts.Take(parts.Count - 2));
+            packName = UnescapePackField(rawPackName).Trim();
+        }
+        else
+        {
+            enabled = true;
+            domainRaw = last;
+            string rawPackName = string.Join('|', parts.Take(parts.Count - 1));
+            packName = UnescapePackField(rawPackName).Trim();
+        }
+
+        if (string.IsNullOrWhiteSpace(packName))
+        {
+            packName = defaultPackName;
+        }
+    }
+
+    private static List<string> SplitUnescapedPipes(string line)
+    {
+        var parts = new List<string>();
+        var sb = new StringBuilder(line.Length);
+        for (int i = 0; i < line.Length; i++)
+        {
+            char c = line[i];
+            if (c == '\\' && i + 1 < line.Length && line[i + 1] is '\\' or '|' or '#')
+            {
+                sb.Append('\\').Append(line[i + 1]);
+                i++;
+                continue;
+            }
+            if (c == '|')
+            {
+                parts.Add(sb.ToString());
+                sb.Clear();
+                continue;
+            }
+            sb.Append(c);
+        }
+        parts.Add(sb.ToString());
+        return parts;
+    }
+
+    private static string EscapePackField(string value)
+    {
+        if (string.IsNullOrEmpty(value)) return string.Empty;
+        return value
+            .Replace("\\", "\\\\", StringComparison.Ordinal)
+            .Replace("|", "\\|", StringComparison.Ordinal)
+            .Replace("#", "\\#", StringComparison.Ordinal);
+    }
+
+    private static string UnescapePackField(string value)
+    {
+        if (string.IsNullOrEmpty(value) || value.IndexOf('\\') < 0) return value;
+        var sb = new StringBuilder(value.Length);
+        for (int i = 0; i < value.Length; i++)
+        {
+            char c = value[i];
+            if (c == '\\' && i + 1 < value.Length && value[i + 1] is '\\' or '|' or '#')
+            {
+                sb.Append(value[i + 1]);
+                i++;
+                continue;
+            }
+            sb.Append(c);
+        }
+        return sb.ToString();
     }
 
     private static DomainPack? FindBuiltInPack(WhitelistConfig cfg, string keyOrName)
@@ -591,13 +765,97 @@ public static class DomainBackupText
         return created;
     }
 
-    private static string StripInlineComment(string raw)
+    private static DomainPack EnsureCustomPackWithExactState(WhitelistConfig cfg, string baseName, bool blocks, bool enabled)
+    {
+        string candidate = baseName;
+        int n = 2;
+        while (true)
+        {
+            var existing = cfg.Packs.FirstOrDefault(p =>
+                !p.BuiltIn &&
+                p.Blocks == blocks &&
+                string.Equals(p.Name, candidate, StringComparison.OrdinalIgnoreCase));
+            if (existing == null)
+            {
+                var created = new DomainPack
+                {
+                    Id = null,
+                    Name = candidate,
+                    BuiltIn = false,
+                    Blocks = blocks,
+                    Enabled = enabled,
+                    Domains = new List<string>()
+                };
+                cfg.Packs.Add(created);
+                return created;
+            }
+            if (existing.Enabled == enabled) return existing;
+            candidate = $"{baseName} {n++}";
+        }
+    }
+
+    private static DomainPack EnsureActiveCustomPackForSimpleImport(WhitelistConfig cfg, string preferredName)
+    {
+        var existing = cfg.Packs.FirstOrDefault(p =>
+            !p.BuiltIn &&
+            !p.Blocks &&
+            string.Equals(p.Name, preferredName, StringComparison.OrdinalIgnoreCase));
+        if (existing != null)
+        {
+            if (existing.Enabled) return existing;
+            return EnsureCustomPackWithExactState(cfg, preferredName + " (importados)", blocks: false, enabled: true);
+        }
+
+        var created = new DomainPack
+        {
+            Id = null,
+            Name = preferredName,
+            BuiltIn = false,
+            Blocks = false,
+            Enabled = true,
+            Domains = new List<string>()
+        };
+        cfg.Packs.Add(created);
+        return created;
+    }
+
+    private static string StripInlineComment(string raw, bool preserveHashBeforePipe = false)
     {
         if (string.IsNullOrEmpty(raw)) return string.Empty;
         string trimmed = raw.TrimStart();
         if (trimmed.StartsWith('#')) return string.Empty;
-        int hash = raw.IndexOf('#');
-        return hash >= 0 ? raw[..hash] : raw;
+
+        for (int i = 0; i < raw.Length; i++)
+        {
+            if (raw[i] == '\\' && i + 1 < raw.Length && raw[i + 1] is '\\' or '|' or '#')
+            {
+                i++;
+                continue;
+            }
+            if (raw[i] == '#')
+            {
+                if (preserveHashBeforePipe && HasUnescapedPipeAfter(raw, i))
+                {
+                    continue;
+                }
+                return raw[..i];
+            }
+        }
+        return raw;
+    }
+
+    private static bool HasUnescapedPipeAfter(string raw, int index)
+    {
+        for (int i = index + 1; i < raw.Length; i++)
+        {
+            if (raw[i] == '\\' && i + 1 < raw.Length && raw[i + 1] is '\\' or '|' or '#')
+            {
+                i++;
+                continue;
+            }
+            if (raw[i] == '|') return true;
+        }
+        return false;
     }
 
     private static string ToBoolLiteral(bool v) => v ? "true" : "false";

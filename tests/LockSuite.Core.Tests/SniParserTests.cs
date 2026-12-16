@@ -228,4 +228,92 @@ public class SniParserTests
         Assert.True(malformedRes.HasEch);
         Assert.True(malformedRes.HasBlockedEch);
     }
+
+    [Fact]
+    public void RejectsDuplicateServerNameExtensions()
+    {
+        var pkt = WrapInTlsRecord(BuildHandshake(
+            BuildSniExtension("mail.google.com"),
+            BuildSniExtension("www.google.com")
+        ));
+
+        Assert.Null(SniParser.TryParse(pkt));
+        Assert.Null(SniParser.TryParseDetailed(pkt).HostName);
+    }
+
+    [Fact]
+    public void RejectsTruncatedExtensionLength_ExceedingRemainingBytes()
+    {
+        // Extension 0x0000 valid followed by a trailing extension whose elen exceeds remaining bytes
+        var truncatedExt = new byte[] { 0x12, 0x34, 0x00, 0x50, 0x01, 0x02 };
+        var pkt = WrapInTlsRecord(BuildHandshake(
+            BuildSniExtension("mail.google.com"),
+            truncatedExt
+        ));
+
+        Assert.Null(SniParser.TryParse(pkt));
+        Assert.Null(SniParser.TryParseDetailed(pkt).HostName);
+
+        // Single 0x0000 extension whose declared elen exceeds remaining bytes
+        var badSniExt = new byte[] { 0x00, 0x00, 0x00, 0x40, 0x00, 0x08, 0x00, 0x00, 0x05, (byte)'a', (byte)'.', (byte)'c', (byte)'o', (byte)'m' };
+        var pkt2 = WrapInTlsRecord(BuildHandshake(badSniExt));
+        Assert.Null(SniParser.TryParse(pkt2));
+        Assert.Null(SniParser.TryParseDetailed(pkt2).HostName);
+    }
+
+    [Fact]
+    public void RejectsServerNameExtension_WithLengthMismatchOrMultipleHostNames()
+    {
+        // 2 + listLen != extData.Length (trailing byte inside extension)
+        var host = Encoding.ASCII.GetBytes("mail.google.com");
+        var entry = new List<byte> { 0x00, (byte)(host.Length >> 8), (byte)(host.Length & 0xff) };
+        entry.AddRange(host);
+        var listWithTrailing = new List<byte> { (byte)(entry.Count >> 8), (byte)(entry.Count & 0xff) };
+        listWithTrailing.AddRange(entry);
+        listWithTrailing.Add(0x99); // extra byte outside declared listLen
+
+        var pktMismatch = WrapInTlsRecord(BuildHandshake(BuildExtension(0x0000, listWithTrailing.ToArray())));
+        Assert.Null(SniParser.TryParse(pktMismatch));
+        Assert.Null(SniParser.TryParseDetailed(pktMismatch).HostName);
+
+        // Two host_name (0x00) entries in one ServerNameList
+        var host2 = Encoding.ASCII.GetBytes("www.google.com");
+        var twoEntries = new List<byte>();
+        twoEntries.AddRange(entry);
+        twoEntries.Add(0x00);
+        twoEntries.Add((byte)(host2.Length >> 8));
+        twoEntries.Add((byte)(host2.Length & 0xff));
+        twoEntries.AddRange(host2);
+
+        var twoList = new List<byte> { (byte)(twoEntries.Count >> 8), (byte)(twoEntries.Count & 0xff) };
+        twoList.AddRange(twoEntries);
+
+        var pktMultiple = WrapInTlsRecord(BuildHandshake(BuildExtension(0x0000, twoList.ToArray())));
+        Assert.Null(SniParser.TryParse(pktMultiple));
+        Assert.Null(SniParser.TryParseDetailed(pktMultiple).HostName);
+    }
+
+    [Theory]
+    [InlineData("foo_bar.com")]
+    [InlineData("a..b.com")]
+    [InlineData(".example.com")]
+    [InlineData("example.com..")]
+    [InlineData("-bad.com")]
+    [InlineData("bad-.com")]
+    public void RejectsInvalidDnsLabelsInHostName(string invalidHost)
+    {
+        var pkt = BuildClientHello(invalidHost);
+        Assert.Null(SniParser.TryParse(pkt));
+        Assert.Null(SniParser.TryParseDetailed(pkt).HostName);
+    }
+
+    [Fact]
+    public void RejectsHostNameLabelOver63Bytes_AndAccepts63Bytes()
+    {
+        string ok63 = new string('a', 63) + ".com";
+        Assert.Equal(ok63, SniParser.TryParse(BuildClientHello(ok63)));
+
+        string bad64 = new string('a', 64) + ".com";
+        Assert.Null(SniParser.TryParse(BuildClientHello(bad64)));
+    }
 }

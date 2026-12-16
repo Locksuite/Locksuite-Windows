@@ -1,8 +1,12 @@
 using System;
-using System.IO;
+using System.ComponentModel;
+using System.Drawing;
+using System.Runtime.InteropServices;
+using System.Threading;
 using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Input;
+using System.Windows.Interop;
 using LockSuite.Core;
 using LockSuite.UI.Helpers;
 using LockSuite.UI.ViewModels;
@@ -12,10 +16,19 @@ namespace LockSuite.UI.Views;
 
 public partial class FeedbackDialog : Window
 {
+    private const int SwHide = 0;
+    private const int SwShow = 5;
+
+    [DllImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);
+
     private readonly MainViewModel _viewModel;
     private EncodedFeedbackImage? _screenshot;
     private bool _isSending;
     private bool _isCapturing;
+    private bool _isClosed;
+    private CancellationTokenSource? _captureCts;
 
     public FeedbackDialog(MainViewModel viewModel, EncodedFeedbackImage? initialScreenshot = null)
     {
@@ -61,65 +74,126 @@ public partial class FeedbackDialog : Window
         BannerFallback.Visibility = Visibility.Visible;
     }
 
+    protected override void OnClosing(CancelEventArgs e)
+    {
+        if (_isSending)
+        {
+            e.Cancel = true;
+            return;
+        }
+
+        _isClosed = true;
+        try { _captureCts?.Cancel(); } catch { }
+        base.OnClosing(e);
+    }
+
     private void Window_PreviewKeyDown(object sender, KeyEventArgs e)
     {
+        if (_isSending || _isCapturing) return;
         if (e.Key == Key.V && (Keyboard.Modifiers & ModifierKeys.Control) == ModifierKeys.Control)
         {
-            if (Clipboard.ContainsImage())
+            try
             {
-                TryAttachFromClipboard(showMissingWarning: false);
-                e.Handled = true;
+                if (Clipboard.ContainsImage())
+                {
+                    TryAttachFromClipboard(showMissingWarning: false);
+                    e.Handled = true;
+                }
+            }
+            catch (ExternalException)
+            {
+                // Portapapeles temporalmente bloqueado por otra aplicación.
             }
         }
     }
 
     private async void BtnCaptureDelayed_Click(object sender, RoutedEventArgs e)
     {
-        if (_isSending || _isCapturing) return;
+        if (_isSending || _isCapturing || _isClosed) return;
         _isCapturing = true;
+        _captureCts = new CancellationTokenSource();
+        CancellationToken ct = _captureCts.Token;
+
         Window? owner = Owner;
-        WindowState prevOwnerState = owner?.WindowState ?? WindowState.Normal;
-        bool restoreOwner = owner != null && owner.IsVisible && owner.WindowState != WindowState.Minimized;
+        IntPtr dlgHwnd = new WindowInteropHelper(this).Handle;
+        IntPtr ownerHwnd = owner != null ? new WindowInteropHelper(owner).Handle : IntPtr.Zero;
+        bool hideOwner = owner != null && owner.IsVisible && owner.WindowState != WindowState.Minimized && ownerHwnd != IntPtr.Zero;
+        bool hidden = false;
+        Exception? captureError = null;
+
+        // Resolver las coordenadas del monitor ANTES de ocultar las ventanas.
+        Rectangle targetBounds = FeedbackHelper.ResolveTargetMonitorBounds(owner ?? this);
 
         try
         {
             BtnCaptureDelayed.IsEnabled = false;
             for (int sec = 3; sec >= 1; sec--)
             {
+                if (_isClosed || ct.IsCancellationRequested) return;
                 BtnCaptureDelayed.Content = $"Mostrá la pantalla ({sec} s)...";
-                await Task.Delay(1000);
+                await Task.Delay(1000, ct);
             }
 
-            // Ocultar temporalmente LockSuite para capturar la ventana/error que está detrás.
-            Hide();
-            if (restoreOwner)
+            if (_isClosed || ct.IsCancellationRequested) return;
+
+            // Ocultar temporalmente por Win32 ShowWindow (sin llamar Window.Hide() sobre un diálogo modal).
+            if (dlgHwnd != IntPtr.Zero)
             {
-                owner!.WindowState = WindowState.Minimized;
+                ShowWindow(dlgHwnd, SwHide);
             }
-            await Task.Delay(250);
+            if (hideOwner)
+            {
+                ShowWindow(ownerHwnd, SwHide);
+            }
+            hidden = true;
 
-            var captured = FeedbackHelper.CaptureScreenForWindow(owner ?? this);
-            SetScreenshot(captured);
+            await Task.Delay(250, ct);
+            if (_isClosed || ct.IsCancellationRequested) return;
+
+            var captured = FeedbackHelper.CaptureScreenBounds(targetBounds);
+            if (!_isClosed)
+            {
+                SetScreenshot(captured);
+            }
+        }
+        catch (OperationCanceledException)
+        {
+            // Diálogo cerrado durante el conteo o captura.
         }
         catch (Exception ex)
         {
-            MessageBox.Show(this, $"No se pudo capturar la pantalla: {ex.Message}", "Captura de pantalla",
-                MessageBoxButton.OK, MessageBoxImage.Warning);
+            captureError = ex;
         }
         finally
         {
-            if (restoreOwner && owner != null)
+            if (hidden)
             {
-                owner.WindowState = prevOwnerState;
+                if (hideOwner)
+                {
+                    ShowWindow(ownerHwnd, SwShow);
+                }
+                if (!_isClosed && dlgHwnd != IntPtr.Zero)
+                {
+                    ShowWindow(dlgHwnd, SwShow);
+                }
             }
-            if (!IsVisible)
+
+            if (!_isClosed)
             {
-                Show();
+                Activate();
+                BtnCaptureDelayed.Content = "📷 Capturar otra ventana (3 s)";
+                BtnCaptureDelayed.IsEnabled = !_isSending;
             }
-            Activate();
-            BtnCaptureDelayed.Content = "📷 Capturar otra ventana (3 s)";
-            BtnCaptureDelayed.IsEnabled = !_isSending;
+
+            _captureCts?.Dispose();
+            _captureCts = null;
             _isCapturing = false;
+        }
+
+        if (!_isClosed && captureError != null)
+        {
+            MessageBox.Show(this, $"No se pudo capturar la pantalla: {captureError.Message}", "Captura de pantalla",
+                MessageBoxButton.OK, MessageBoxImage.Warning);
         }
     }
 
@@ -196,7 +270,7 @@ public partial class FeedbackDialog : Window
 
     private async void BtnSend_Click(object sender, RoutedEventArgs e)
     {
-        if (_isSending || _isCapturing) return;
+        if (_isSending || _isCapturing || _isClosed) return;
 
         string message = TxtMessage.Text.Trim();
         if (string.IsNullOrWhiteSpace(message))
@@ -212,25 +286,47 @@ public partial class FeedbackDialog : Window
         {
             var req = BuildRequestDto();
             var (ok, result, err) = await _viewModel.SendFeedbackAsync(req);
+            if (_isClosed) return;
+
             if (ok)
             {
                 string refLine = !string.IsNullOrWhiteSpace(result?.Id)
                     ? $"\n\nReferencia: {result.Id}"
                     : string.Empty;
+                // Liberar _isSending antes de Close() para que OnClosing no bloquee el cierre.
+                SetSendingState(false);
                 MessageBox.Show(this,
                     $"¡Gracias! Tu reporte se envió correctamente.{refLine}",
                     "Reporte enviado", MessageBoxButton.OK, MessageBoxImage.Information);
-                DialogResult = true;
-                Close();
+                if (!_isClosed)
+                {
+                    DialogResult = true;
+                    Close();
+                }
                 return;
             }
 
             ShowFallbackBanner(
                 $"{err ?? "No se pudo enviar el reporte en este momento."}\n\nPodés reintentar o guardarlo como .zip en el Escritorio para enviarlo por otro medio.");
         }
+        catch (Exception ex)
+        {
+            if (!_isClosed)
+            {
+                ShowFallbackBanner(
+                    $"No se pudo enviar el reporte ({ex.Message}).\n\nPodés reintentar o guardarlo como .zip en el Escritorio.");
+            }
+        }
         finally
         {
-            SetSendingState(false);
+            if (!_isClosed)
+            {
+                SetSendingState(false);
+            }
+            else
+            {
+                _isSending = false;
+            }
         }
     }
 
@@ -274,6 +370,7 @@ public partial class FeedbackDialog : Window
         _isSending = sending;
         BtnSend.IsEnabled = !sending;
         BtnSend.Content = sending ? "Enviando..." : "Enviar reporte";
+        BtnCancel.IsEnabled = !sending;
         BtnCaptureDelayed.IsEnabled = !sending;
         BtnPasteImage.IsEnabled = !sending;
         BtnPickImage.IsEnabled = !sending;

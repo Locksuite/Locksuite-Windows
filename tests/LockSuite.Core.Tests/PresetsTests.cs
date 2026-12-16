@@ -566,10 +566,68 @@ public class PresetsTests
     [InlineData("google.com", true)]
     [InlineData("*.google.com", true)]
     [InlineData("gemini.google.com", true)]
+    [InlineData("googleapis.com", true)]
+    [InlineData("*.googleapis.com", true)]
+    [InlineData("gstatic.com", true)]
+    [InlineData("*.gstatic.com", true)]
+    [InlineData("googleusercontent.com", true)]
+    [InlineData("*.googleusercontent.com", true)]
+    [InlineData("youtube.com", true)]
+    [InlineData("*.youtube.com", true)]
+    [InlineData("youtu.be", true)]
+    [InlineData("googlevideo.com", true)]
+    [InlineData("*.googlevideo.com", true)]
+    [InlineData("encrypted-tbn*.gstatic.com", true)]
+    [InlineData("encrypted-tbn0.gstatic.com", true)]
+    [InlineData("youtubei.googleapis.com", true)]
+    [InlineData("play-lh.googleusercontent.com", true)]
+    [InlineData("translate.goog", true)]
+    [InlineData("*.translate.goog", true)]
+    [InlineData("play.google.com", true)]
+    [InlineData("aistudio.google.com", true)]
+    [InlineData("notebooklm.google.com", true)]
+    [InlineData("*-aiplatform.googleapis.com", true)]
+    [InlineData("accounts.youtube.com", false)]
+    [InlineData("ssl.gstatic.com", false)]
+    [InlineData("www.gstatic.com", false)]
+    [InlineData("fonts.gstatic.com", false)]
     [InlineData("mail.google.com", false)]
     [InlineData("mitmachim.top", false)]
     public void CoversKosherBlockedSites_Cases(string pattern, bool expected)
         => Assert.Equal(expected, Presets.CoversKosherBlockedSites(pattern));
+
+    [Fact]
+    public void KosherBlock_HardBlocksDefenseInDepthDomains_WhilePreservingLoginAndSafeStaticAssets()
+    {
+        var cfg = Presets.DefaultConfig();
+        cfg.Packs.Add(new DomainPack
+        {
+            Name = "Personalizados",
+            Enabled = true,
+            Domains = { "googleapis.com", "gstatic.com", "googleusercontent.com", "youtube.com", "youtu.be", "googlevideo.com", "i.ytimg.com", "yt3.ggpht.com", "youtube-nocookie.com" }
+        });
+
+        string[] mustStayBlocked =
+        {
+            "youtubei.googleapis.com", "youtube.googleapis.com", "firebasestorage.googleapis.com",
+            "tenor.googleapis.com", "encrypted-tbn0.gstatic.com", "t0.gstatic.com", "t1.gstatic.com",
+            "t2.gstatic.com", "t3.gstatic.com", "play-lh.googleusercontent.com", "yt3.googleusercontent.com",
+            "blogger.googleusercontent.com", "youtube.com", "www.youtube.com", "m.youtube.com",
+            "youtu.be", "rr1---sn-abc.googlevideo.com", "i.ytimg.com", "yt3.ggpht.com", "youtube-nocookie.com"
+        };
+        foreach (var host in mustStayBlocked)
+        {
+            Assert.False(cfg.IsAllowed(host), $"'{host}' debería seguir bloqueado por kosher-block");
+            Assert.True(Presets.IsKosherBlocked(host), host);
+        }
+
+        // Critico: NO bloquear login de prog.co.il / Google ni estaticos seguros
+        foreach (var safe in new[] { "accounts.youtube.com", "ssl.gstatic.com", "www.gstatic.com", "fonts.gstatic.com" })
+        {
+            Assert.False(Presets.IsKosherBlocked(safe), safe);
+            Assert.True(cfg.IsAllowed(safe), safe);
+        }
+    }
 
     [Theory]
     [InlineData("www.google.com", true)]

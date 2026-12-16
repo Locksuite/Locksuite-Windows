@@ -51,21 +51,33 @@ public sealed class DnsPacket
             packet.QdCount = qdCount;
 
             int offset = 12;
-            if (qdCount > 0 && offset < length)
+            for (int q = 0; q < qdCount; q++)
             {
-                packet.QuestionName = ReadDomainName(buffer, ref offset, length);
-                if (offset + 4 <= length)
+                if (!TryReadDomainName(buffer, ref offset, length, out string qName))
+                    return null;
+                if (offset + 4 > length)
+                    return null;
+
+                ushort qType = (ushort)((buffer[offset] << 8) | buffer[offset + 1]);
+                ushort qClass = (ushort)((buffer[offset + 2] << 8) | buffer[offset + 3]);
+                offset += 4;
+
+                if (q == 0)
                 {
-                    packet.QuestionType = (ushort)((buffer[offset] << 8) | buffer[offset + 1]);
-                    packet.QuestionClass = (ushort)((buffer[offset + 2] << 8) | buffer[offset + 3]);
-                    offset += 4;
+                    packet.QuestionName = qName;
+                    packet.QuestionType = qType;
+                    packet.QuestionClass = qClass;
                 }
             }
 
-            for (int i = 0; i < anCount && offset < length; i++)
+            for (int i = 0; i < anCount; i++)
             {
-                string answerName = ReadDomainName(buffer, ref offset, length);
-                if (offset + 10 > length) break;
+                if (offset >= length) return null;
+                if (!TryReadDomainName(buffer, ref offset, length, out string answerName))
+                {
+                    return null;
+                }
+                if (offset + 10 > length) return null;
 
                 ushort type = (ushort)((buffer[offset] << 8) | buffer[offset + 1]);
                 ushort cls = (ushort)((buffer[offset + 2] << 8) | buffer[offset + 3]);
@@ -76,24 +88,29 @@ public sealed class DnsPacket
                 ushort rdLength = (ushort)((buffer[offset + 8] << 8) | buffer[offset + 9]);
                 offset += 10;
 
+                if (offset + rdLength > length) return null;
+
                 IPAddress? ip = null;
                 string cname = "";
-                if (type == TypeA && rdLength == 4 && offset + 4 <= length)
+                if (type == TypeA && rdLength == 4)
                 {
                     byte[] ipBytes = new byte[4];
                     Buffer.BlockCopy(buffer, offset, ipBytes, 0, 4);
                     ip = new IPAddress(ipBytes);
                 }
-                else if (type == TypeAAAA && rdLength == 16 && offset + 16 <= length)
+                else if (type == TypeAAAA && rdLength == 16)
                 {
                     byte[] ipBytes = new byte[16];
                     Buffer.BlockCopy(buffer, offset, ipBytes, 0, 16);
                     ip = new IPAddress(ipBytes);
                 }
-                else if (type == TypeCNAME && rdLength > 0 && offset + rdLength <= length)
+                else if (type == TypeCNAME && rdLength > 0)
                 {
                     int cnameOffset = offset;
-                    cname = ReadDomainName(buffer, ref cnameOffset, length);
+                    if (!TryReadDomainName(buffer, ref cnameOffset, length, out cname))
+                    {
+                        return null;
+                    }
                 }
 
                 offset += rdLength;
@@ -174,7 +191,69 @@ public sealed class DnsPacket
 
     public static byte[] CreateSyntheticAResponse(byte[] queryBuffer, int queryLength, IPAddress ipv4, uint ttl = 60)
     {
-        if (queryBuffer == null || queryLength <= 12 || ipv4 == null || ipv4.AddressFamily != AddressFamily.InterNetwork)
+        if (ipv4 == null || ipv4.AddressFamily != AddressFamily.InterNetwork)
+        {
+            return Array.Empty<byte>();
+        }
+
+        return CreateSyntheticIpResponses(queryBuffer, queryLength, new[] { (ipv4, ttl) }, TypeA);
+    }
+
+    /// <summary>
+    /// Construye una respuesta DNS A limpia conteniendo únicamente las IPs IPv4 públicas válidas
+    /// indicadas (descartando privadas/especiales o IPv6). Devuelve vacío si no queda ninguna IP válida.
+    /// </summary>
+    public static byte[] BuildSyntheticAResponse(
+        byte[] queryBuffer,
+        int queryLength,
+        IEnumerable<(IPAddress Ip, uint Ttl)> records)
+    {
+        if (records == null) return Array.Empty<byte>();
+        var filtered = new List<(IPAddress Ip, uint Ttl)>();
+        foreach (var (rawIp, ttl) in records)
+        {
+            if (rawIp == null) continue;
+            var ip = rawIp.IsIPv4MappedToIPv6 ? rawIp.MapToIPv4() : rawIp;
+            if (ip.AddressFamily != AddressFamily.InterNetwork) continue;
+            if (DnsResolver.IsPrivateOrSpecialIp(ip)) continue;
+            filtered.Add((ip, ttl));
+        }
+
+        return filtered.Count > 0
+            ? CreateSyntheticIpResponses(queryBuffer, queryLength, filtered, TypeA)
+            : Array.Empty<byte>();
+    }
+
+    /// <summary>
+    /// Construye una respuesta DNS AAAA limpia conteniendo únicamente las IPs IPv6 públicas válidas
+    /// indicadas. Devuelve vacío si no queda ninguna IP válida.
+    /// </summary>
+    public static byte[] BuildSyntheticAAAAResponse(
+        byte[] queryBuffer,
+        int queryLength,
+        IEnumerable<(IPAddress Ip, uint Ttl)> records)
+    {
+        if (records == null) return Array.Empty<byte>();
+        var filtered = new List<(IPAddress Ip, uint Ttl)>();
+        foreach (var (ip, ttl) in records)
+        {
+            if (ip == null || ip.IsIPv4MappedToIPv6 || ip.AddressFamily != AddressFamily.InterNetworkV6) continue;
+            if (DnsResolver.IsPrivateOrSpecialIp(ip)) continue;
+            filtered.Add((ip, ttl));
+        }
+
+        return filtered.Count > 0
+            ? CreateSyntheticIpResponses(queryBuffer, queryLength, filtered, TypeAAAA)
+            : Array.Empty<byte>();
+    }
+
+    private static byte[] CreateSyntheticIpResponses(
+        byte[] queryBuffer,
+        int queryLength,
+        IReadOnlyList<(IPAddress Ip, uint Ttl)> records,
+        ushort rrType)
+    {
+        if (queryBuffer == null || queryLength <= 12 || records.Count == 0)
         {
             return Array.Empty<byte>();
         }
@@ -191,8 +270,9 @@ public sealed class DnsPacket
             return Array.Empty<byte>();
         }
 
-        byte[] ipBytes = ipv4.GetAddressBytes();
-        byte[] response = new byte[questionEnd + 16];
+        int expectedIpLen = rrType == TypeAAAA ? 16 : 4;
+        int recordSize = 12 + expectedIpLen; // 2B ptr + 2B type + 2B class + 4B ttl + 2B rdlen + IP
+        byte[] response = new byte[questionEnd + records.Count * recordSize];
         Buffer.BlockCopy(queryBuffer, 0, response, 0, questionEnd);
 
         byte origRd = (byte)(queryBuffer[2] & 0x01);
@@ -200,22 +280,126 @@ public sealed class DnsPacket
         response[3] = 0x80;                  // RA=1, RCODE=0 (NOERROR)
 
         response[4] = 0; response[5] = 1;    // QDCount = 1
-        response[6] = 0; response[7] = 1;    // ANCount = 1
+        response[6] = (byte)(records.Count >> 8);
+        response[7] = (byte)records.Count;   // ANCount
         response[8] = 0; response[9] = 0;    // NSCount = 0
         response[10] = 0; response[11] = 0;  // ARCount = 0
 
         int p = questionEnd;
-        response[p++] = 0xC0; response[p++] = 0x0C; // Puntero al QNAME en offset 12
-        response[p++] = 0x00; response[p++] = 0x01; // TYPE = A (1)
-        response[p++] = 0x00; response[p++] = 0x01; // CLASS = IN (1)
-        response[p++] = (byte)(ttl >> 24);
-        response[p++] = (byte)(ttl >> 16);
-        response[p++] = (byte)(ttl >> 8);
-        response[p++] = (byte)ttl;
-        response[p++] = 0x00; response[p++] = 0x04; // RDLENGTH = 4
-        Buffer.BlockCopy(ipBytes, 0, response, p, 4);
+        foreach (var (ip, ttl) in records)
+        {
+            byte[] ipBytes = ip.GetAddressBytes();
+            if (ipBytes.Length != expectedIpLen)
+            {
+                return Array.Empty<byte>();
+            }
+
+            response[p++] = 0xC0; response[p++] = 0x0C; // Puntero al QNAME en offset 12
+            response[p++] = (byte)(rrType >> 8); response[p++] = (byte)rrType;
+            response[p++] = 0x00; response[p++] = 0x01; // CLASS = IN (1)
+            response[p++] = (byte)(ttl >> 24);
+            response[p++] = (byte)(ttl >> 16);
+            response[p++] = (byte)(ttl >> 8);
+            response[p++] = (byte)ttl;
+            response[p++] = (byte)(expectedIpLen >> 8);
+            response[p++] = (byte)expectedIpLen;
+            Buffer.BlockCopy(ipBytes, 0, response, p, expectedIpLen);
+            p += expectedIpLen;
+        }
 
         return response;
+    }
+
+    public const ushort TypeOPT = 41;
+
+    /// <summary>
+    /// Obtiene el tamaño máximo de payload UDP anunciado por el cliente vía EDNS0 (OPT RR),
+    /// o 512 bytes (RFC 1035) si la consulta no incluye EDNS0 válido.
+    /// </summary>
+    public static int GetClientUdpPayloadSize(byte[] queryBuffer, int queryLength)
+    {
+        if (queryBuffer == null || queryLength < 12) return 512;
+
+        ushort qdCount = (ushort)((queryBuffer[4] << 8) | queryBuffer[5]);
+        ushort anCount = (ushort)((queryBuffer[6] << 8) | queryBuffer[7]);
+        ushort nsCount = (ushort)((queryBuffer[8] << 8) | queryBuffer[9]);
+        ushort arCount = (ushort)((queryBuffer[10] << 8) | queryBuffer[11]);
+
+        if (arCount == 0) return 512;
+
+        int offset = 12;
+        for (int i = 0; i < qdCount; i++)
+        {
+            if (!TryReadDomainName(queryBuffer, ref offset, queryLength, out _)) return 512;
+            if (offset + 4 > queryLength) return 512;
+            offset += 4;
+        }
+
+        int nonOptRrs = anCount + nsCount;
+        for (int i = 0; i < nonOptRrs; i++)
+        {
+            if (!TryReadDomainName(queryBuffer, ref offset, queryLength, out _)) return 512;
+            if (offset + 10 > queryLength) return 512;
+            ushort rdLen = (ushort)((queryBuffer[offset + 8] << 8) | queryBuffer[offset + 9]);
+            offset += 10;
+            if (offset + rdLen > queryLength) return 512;
+            offset += rdLen;
+        }
+
+        for (int i = 0; i < arCount; i++)
+        {
+            if (!TryReadDomainName(queryBuffer, ref offset, queryLength, out _)) return 512;
+            if (offset + 10 > queryLength) return 512;
+            ushort rrType = (ushort)((queryBuffer[offset] << 8) | queryBuffer[offset + 1]);
+            ushort rrClass = (ushort)((queryBuffer[offset + 2] << 8) | queryBuffer[offset + 3]);
+            ushort rdLen = (ushort)((queryBuffer[offset + 8] << 8) | queryBuffer[offset + 9]);
+            offset += 10;
+            if (offset + rdLen > queryLength) return 512;
+            offset += rdLen;
+
+            if (rrType == TypeOPT)
+            {
+                return Math.Max(512, (int)rrClass);
+            }
+        }
+
+        return 512;
+    }
+
+    /// <summary>
+    /// Si una respuesta UDP excede el límite permitido (512B o el tamaño EDNS0 de la consulta),
+    /// devuelve una respuesta truncada (TC=1, AN/NS/AR=0) para que el cliente reintente por TCP/53.
+    /// </summary>
+    public static byte[] TruncateForUdpIfNeeded(byte[] queryBuffer, int queryLength, byte[] response)
+    {
+        if (response == null || response.Length < 12) return response ?? Array.Empty<byte>();
+        int maxUdpBytes = GetClientUdpPayloadSize(queryBuffer, queryLength);
+        if (response.Length <= maxUdpBytes) return response;
+
+        ushort qdCount = (ushort)((response[4] << 8) | response[5]);
+        int copyLen = 12;
+        byte qdHigh = 0;
+        byte qdLow = 0;
+
+        if (qdCount > 0 && response.Length > 12)
+        {
+            int qEnd = FindQuestionEnd(response, response.Length);
+            if (qEnd > 12 && qEnd <= maxUdpBytes)
+            {
+                copyLen = qEnd;
+                qdHigh = 0;
+                qdLow = 1;
+            }
+        }
+
+        byte[] truncated = new byte[copyLen];
+        Buffer.BlockCopy(response, 0, truncated, 0, copyLen);
+        truncated[2] = (byte)(truncated[2] | 0x02); // TC = 1
+        truncated[4] = qdHigh; truncated[5] = qdLow;
+        truncated[6] = 0; truncated[7] = 0; // ANCOUNT = 0
+        truncated[8] = 0; truncated[9] = 0; // NSCOUNT = 0
+        truncated[10] = 0; truncated[11] = 0; // ARCOUNT = 0
+        return truncated;
     }
 
     public static byte[] BuildStandardQuery(string hostname, ushort qtype, ushort txId)
@@ -292,11 +476,15 @@ public sealed class DnsPacket
         return Math.Min(offset, queryLength);
     }
 
-    private static string ReadDomainName(byte[] buffer, ref int offset, int length)
+    private static bool TryReadDomainName(byte[] buffer, ref int offset, int length, out string name)
     {
+        name = string.Empty;
+        if (offset < 0 || offset >= length) return false;
+
         var sb = new StringBuilder();
         int currentOffset = offset;
         bool jumped = false;
+        bool terminated = false;
         int maxJumps = 16;
 
         while (currentOffset < length)
@@ -306,30 +494,31 @@ public sealed class DnsPacket
             {
                 currentOffset++;
                 if (!jumped) offset = currentOffset;
+                terminated = true;
                 break;
             }
 
             if ((len & 0xC0) == 0xC0)
             {
                 // Puntero de compresión (14 bits)
-                if (currentOffset + 1 >= length) return string.Empty;
+                if (currentOffset + 1 >= length) return false;
                 int pointer = ((len & 0x3F) << 8) | buffer[currentOffset + 1];
-                if (pointer >= length) return string.Empty;
+                if (pointer >= length) return false;
                 if (!jumped) offset = currentOffset + 2;
                 jumped = true;
                 currentOffset = pointer;
-                if (--maxJumps < 0) return string.Empty; // Prevenir loops
+                if (--maxJumps < 0) return false; // Prevenir loops
                 continue;
             }
 
             if ((len & 0xC0) != 0)
             {
-                // Etiqueta inválida (> 63 bytes o bits reservados 01/10)
-                return string.Empty;
+                // Etiqueta inválida (0x40..0xBF: > 63 bytes o bits reservados 01/10)
+                return false;
             }
 
             currentOffset++;
-            if (currentOffset + len > length) return string.Empty;
+            if (currentOffset + len > length) return false;
 
             if (sb.Length > 0) sb.Append('.');
             sb.Append(Encoding.ASCII.GetString(buffer, currentOffset, len));
@@ -338,6 +527,12 @@ public sealed class DnsPacket
             if (!jumped) offset = currentOffset;
         }
 
-        return sb.ToString();
+        if (!terminated)
+        {
+            return false;
+        }
+
+        name = sb.ToString();
+        return true;
     }
 }

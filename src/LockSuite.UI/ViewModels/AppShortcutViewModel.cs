@@ -39,15 +39,19 @@ public sealed class AppShortcutViewModel : ViewModelBase
         };
     }
 
-    public static AppShortcutViewModel GoogleAccountLoginShortcut()
+    public static AppShortcutViewModel GoogleAccountLoginShortcut(bool gmailEnabled = true)
     {
         var visual = ServiceVisualRegistry.GetForId(ServiceVisualRegistry.GoogleAccountLoginId);
         const string url = "https://accounts.google.com/";
         return new AppShortcutViewModel
         {
             Key = ServiceVisualRegistry.GoogleAccountLoginId,
-            Title = "Abrir Mail si no está abierta la cuenta",
-            Subtitle = "Iniciá sesión en accounts.google.com primero para entrar a Gmail, Drive, Docs o cualquier app de Google.",
+            Title = gmailEnabled
+                ? "Abrir Mail si no está abierta la cuenta"
+                : "Iniciar sesión en Google (cuenta)",
+            Subtitle = gmailEnabled
+                ? "Iniciá sesión en accounts.google.com primero para entrar a Gmail, Drive, Docs o cualquier app de Google."
+                : "Iniciá sesión en accounts.google.com primero para entrar a Drive, Docs o cualquier app de Google habilitada.",
             BadgeText = "Iniciar sesión Google",
             Url = url,
             TooltipText = "Abre accounts.google.com para iniciar sesión en cualquier app de Google cuando todavía no hay cuenta abierta (evita que redirija a Workspace).",

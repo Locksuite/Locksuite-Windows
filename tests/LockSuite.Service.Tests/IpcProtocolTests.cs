@@ -7,6 +7,7 @@ using LockSuite.Service.Dns;
 using LockSuite.Service.Ipc;
 using LockSuite.Service.Learning;
 using LockSuite.Service.Security;
+using LockSuite.Service.Updates;
 using LockSuite.Service.Wfp;
 using Microsoft.Extensions.Logging.Abstractions;
 using Xunit;
@@ -298,6 +299,104 @@ public class IpcProtocolTests : IDisposable
         });
         Assert.True(endResp.Success, endResp.ErrorMessage);
         Assert.False(captive.IsActive);
+    }
+
+    [Fact]
+    public void SaveConfig_RejectsNullJsonPayload()
+    {
+        _server.ProcessRequest(new IpcRequest
+        {
+            Command = "SetInitialPassword",
+            Payload = JsonSerializer.Serialize(new AuthRequestDto { Password = "ClaveMaestra123!" })
+        });
+        var auth = _server.ProcessRequest(new IpcRequest
+        {
+            Command = "Authenticate",
+            Payload = JsonSerializer.Serialize(new AuthRequestDto { Password = "ClaveMaestra123!" })
+        });
+        string token = auth.Payload!;
+
+        int countBefore = _configManager.ActivePatternCount;
+        var nullResp = _server.ProcessRequest(new IpcRequest
+        {
+            Command = "SaveConfig",
+            SessionToken = token,
+            Payload = "null"
+        });
+        Assert.False(nullResp.Success);
+        Assert.Equal(countBefore, _configManager.ActivePatternCount);
+    }
+
+    [Fact]
+    public void AddBlockedDomain_RequiresAuth_AndBlocksDomain()
+    {
+        var unauth = _server.ProcessRequest(new IpcRequest
+        {
+            Command = "AddBlockedDomain",
+            Payload = JsonSerializer.Serialize(new AddDomainDto { Domain = "bloqueado-ipc.com" })
+        });
+        Assert.False(unauth.Success);
+        Assert.Equal("No autorizado", unauth.ErrorMessage);
+
+        _server.ProcessRequest(new IpcRequest
+        {
+            Command = "SetInitialPassword",
+            Payload = JsonSerializer.Serialize(new AuthRequestDto { Password = "ClaveMaestra123!" })
+        });
+        var auth = _server.ProcessRequest(new IpcRequest
+        {
+            Command = "Authenticate",
+            Payload = JsonSerializer.Serialize(new AuthRequestDto { Password = "ClaveMaestra123!" })
+        });
+        string token = auth.Payload!;
+
+        var okResp = _server.ProcessRequest(new IpcRequest
+        {
+            Command = "AddBlockedDomain",
+            SessionToken = token,
+            Payload = JsonSerializer.Serialize(new AddDomainDto { Domain = "bloqueado-ipc.com" })
+        });
+        Assert.True(okResp.Success, okResp.ErrorMessage);
+        Assert.False(_configManager.IsAllowed("bloqueado-ipc.com"));
+        Assert.True(_configManager.IsHardBlocked("bloqueado-ipc.com"));
+    }
+
+    private sealed class StubUpdateHandler : System.Net.Http.HttpMessageHandler
+    {
+        protected override System.Threading.Tasks.Task<System.Net.Http.HttpResponseMessage> SendAsync(
+            System.Net.Http.HttpRequestMessage request,
+            System.Threading.CancellationToken cancellationToken)
+        {
+            return System.Threading.Tasks.Task.FromResult(new System.Net.Http.HttpResponseMessage(System.Net.HttpStatusCode.OK)
+            {
+                Content = new System.Net.Http.StringContent(
+                    $$"""{"tag_name":"v{{Program.Version}}","assets":[]}""",
+                    System.Text.Encoding.UTF8,
+                    "application/json")
+            });
+        }
+    }
+
+    [Fact]
+    public void GetStatusAndCheckForUpdates_IncludeUpdateStatusWithoutAdminAuth()
+    {
+        using var httpClient = new System.Net.Http.HttpClient(new StubUpdateHandler());
+        using var updater = new UpdateManager(NullLogger<UpdateManager>.Instance, httpClient);
+        using var serverWithUpdater = new NamedPipeServer(
+            NullLogger<NamedPipeServer>.Instance,
+            _configManager, _securityManager, _wfpManager, _dnsResolver, _learningManager,
+            updateManager: updater);
+
+        var statusResp = serverWithUpdater.ProcessRequest(new IpcRequest { Command = "GetStatus" });
+        Assert.True(statusResp.Success);
+        var status = JsonSerializer.Deserialize<ServiceStatusDto>(statusResp.Payload!);
+        Assert.NotNull(status?.UpdateStatus);
+        Assert.Equal(Program.Version, status!.UpdateStatus!.CurrentVersion);
+
+        var checkResp = serverWithUpdater.ProcessRequest(new IpcRequest { Command = "CheckForUpdates" });
+        Assert.True(checkResp.Success, checkResp.ErrorMessage);
+        var upd = JsonSerializer.Deserialize<UpdateStatusDto>(checkResp.Payload!);
+        Assert.NotNull(upd);
     }
 
     private static bool initOk(IpcResponse r) => r.Success;

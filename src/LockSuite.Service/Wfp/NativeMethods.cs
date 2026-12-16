@@ -141,6 +141,20 @@ public struct FWPM_FILTER0
     public FWP_VALUE0 effectiveWeight; // 16 bytes (offset 184..200)
 }
 
+[StructLayout(LayoutKind.Sequential)]
+public struct FWPM_FILTER_ENUM_TEMPLATE0
+{
+    public IntPtr providerKey;
+    public Guid layerKey;
+    public uint enumType;
+    public uint flags;
+    public IntPtr providerContextTemplate;
+    public uint numFilterConditions;
+    public IntPtr filterCondition;
+    public uint actionMask;
+    public IntPtr calloutKey;
+}
+
 public static class NativeMethods
 {
     private const string Fwpuclnt = "fwpuclnt.dll";
@@ -188,6 +202,35 @@ public static class NativeMethods
     public static extern uint FwpmFilterDeleteByKey0(
         IntPtr engineHandle,
         in Guid key
+    );
+
+    [DllImport(Fwpuclnt, ExactSpelling = true)]
+    public static extern uint FwpmFilterCreateEnumHandle0(
+        IntPtr engineHandle,
+        IntPtr enumTemplate,
+        out IntPtr enumHandle
+    );
+
+    [DllImport(Fwpuclnt, ExactSpelling = true)]
+    public static extern uint FwpmFilterCreateEnumHandle0(
+        IntPtr engineHandle,
+        in FWPM_FILTER_ENUM_TEMPLATE0 enumTemplate,
+        out IntPtr enumHandle
+    );
+
+    [DllImport(Fwpuclnt, ExactSpelling = true)]
+    public static extern uint FwpmFilterEnum0(
+        IntPtr engineHandle,
+        IntPtr enumHandle,
+        uint numEntriesRequested,
+        out IntPtr entries,
+        out uint numEntriesReturned
+    );
+
+    [DllImport(Fwpuclnt, ExactSpelling = true)]
+    public static extern uint FwpmFilterDestroyEnumHandle0(
+        IntPtr engineHandle,
+        IntPtr enumHandle
     );
 
     [DllImport(Fwpuclnt, ExactSpelling = true, CharSet = CharSet.Unicode)]

@@ -48,9 +48,9 @@ Name: "ctxinstalluser"; Description: "Agregar al menu contextual la opcion ""Ins
 
 [Files]
 ; Binarios del Servicio Windows (publicados self-contained)
-Source: "publish\service\*"; DestDir: "{app}\service"; Flags: ignoreversion recursesubdirs createallsubdirs
+Source: "publish\service\*"; DestDir: "{app}\service"; Flags: ignoreversion recursesubdirs createallsubdirs restartreplace
 ; Binarios de la Interfaz Grafica (publicados self-contained)
-Source: "publish\ui\*"; DestDir: "{app}\ui"; Flags: ignoreversion recursesubdirs createallsubdirs
+Source: "publish\ui\*"; DestDir: "{app}\ui"; Flags: ignoreversion recursesubdirs createallsubdirs restartreplace
 
 [Dirs]
 Name: "{app}\service"; Permissions: system-full admins-full
@@ -106,10 +106,8 @@ Name: "{autodesktop}\LockSuite"; Filename: "{app}\ui\{#MyAppExeName}"; Tasks: de
 Filename: "{app}\ui\{#MyAppExeName}"; Description: "{cm:LaunchProgram,LockSuite}"; Flags: nowait postinstall skipifsilent runasoriginaluser
 
 [UninstallRun]
-; Detiene, desinstala el servicio y limpia filtros WFP + NRPT antes de borrar archivos.
-Filename: "{app}\service\{#MyServiceExeName}"; Parameters: "--stop"; RunOnceId: "StopLockSuiteService"; Flags: runhidden
+; --uninstall detiene el servicio, espera a que termine, lo elimina de SCM y limpia filtros WFP + NRPT.
 Filename: "{app}\service\{#MyServiceExeName}"; Parameters: "--uninstall"; RunOnceId: "UninstallLockSuiteService"; Flags: runhidden
-Filename: "{app}\service\{#MyServiceExeName}"; Parameters: "--reset-wfp"; RunOnceId: "ResetLockSuiteWfp"; Flags: runhidden
 
 [UninstallDelete]
 ; "Borra todo": elimina la config (lista blanca, auth, trial) al desinstalar.
@@ -120,6 +118,8 @@ var
   PwPage: TInputQueryWizardPage;
   TrialOptPage: TInputOptionWizardPage;
   TrialHoursPage: TInputQueryWizardPage;
+  UiWasRunning: Boolean;
+  ServiceExistedBefore: Boolean;
 
 procedure InitializeWizard;
 begin
@@ -258,21 +258,65 @@ begin
   Result := True;
 end;
 
-procedure RepairExistingAcls();
+function IsProcessRunning(const ImageName: String): Boolean;
 var
-  svcDir, dataDir, icaclsExe: String;
+  cmdExe, tasklistExe, outFile: String;
+  rc: Integer;
+  rawOut: AnsiString;
+begin
+  Result := False;
+  cmdExe := ExpandConstant('{sys}\cmd.exe');
+  tasklistExe := ExpandConstant('{sys}\tasklist.exe');
+  outFile := ExpandConstant('{tmp}\ls_tl.txt');
+  DeleteFile(outFile);
+  if Exec(cmdExe, '/c ""' + tasklistExe + '" /FI "IMAGENAME eq ' + ImageName + '" /NH /FO CSV > "' + outFile + '" 2>&1"', '', SW_HIDE, ewWaitUntilTerminated, rc) then
+  begin
+    if LoadStringFromFile(outFile, rawOut) then
+    begin
+      Result := Pos('"' + LowerCase(ImageName) + '"', LowerCase(String(rawOut))) > 0;
+    end;
+  end;
+  DeleteFile(outFile);
+end;
+
+function WaitProcessExited(const ImageName: String; TimeoutMs: Integer): Boolean;
+var
+  elapsed: Integer;
+begin
+  elapsed := 0;
+  while IsProcessRunning(ImageName) and (elapsed < TimeoutMs) do
+  begin
+    Sleep(250);
+    elapsed := elapsed + 250;
+  end;
+  Result := not IsProcessRunning(ImageName);
+end;
+
+function IsServiceInstalled(): Boolean;
+var
+  scExe: String;
   rc: Integer;
 begin
-  icaclsExe := ExpandConstant('{sys}\icacls.exe');
+  scExe := ExpandConstant('{sys}\sc.exe');
+  Result := Exec(scExe, 'query LockSuiteService', '', SW_HIDE, ewWaitUntilTerminated, rc) and (rc = 0);
+end;
+
+procedure RepairExistingAcls();
+var
+  svcDir, dataDir: String;
+  okSvc, okData: Boolean;
+begin
   svcDir := ExpandConstant('{app}\service');
-  if DirectoryHasEntries(svcDir) then
+  if DirExists(svcDir) then
   begin
-    Exec(icaclsExe, '"' + svcDir + '\*" /reset /T', '', SW_HIDE, ewWaitUntilTerminated, rc);
+    okSvc := ApplyRestrictedAcl(svcDir);
+    AppendInstallLog('RepairExistingAcls (' + svcDir + '): ok=' + IntToStr(Ord(okSvc)));
   end;
   dataDir := ExpandConstant('{commonappdata}\LockSuite');
-  if DirectoryHasEntries(dataDir) then
+  if DirExists(dataDir) then
   begin
-    Exec(icaclsExe, '"' + dataDir + '\*" /reset /T', '', SW_HIDE, ewWaitUntilTerminated, rc);
+    okData := ApplyRestrictedAcl(dataDir);
+    AppendInstallLog('RepairExistingAcls (' + dataDir + '): ok=' + IntToStr(Ord(okData)));
   end;
 end;
 
@@ -280,25 +324,76 @@ procedure StopUiProcesses();
 var
   taskkillExe: String;
   rc: Integer;
+  exited: Boolean;
 begin
-  taskkillExe := ExpandConstant('{sys}\taskkill.exe');
-  if Exec(taskkillExe, '/IM LockSuite.UI.exe', '', SW_HIDE, ewWaitUntilTerminated, rc) and (rc = 0) then
+  if not IsProcessRunning('LockSuite.UI.exe') then
   begin
-    Sleep(400);
+    AppendInstallLog('StopUiProcesses: LockSuite.UI.exe no esta en ejecucion.');
+    Exit;
   end;
-  Exec(taskkillExe, '/F /IM LockSuite.UI.exe', '', SW_HIDE, ewWaitUntilTerminated, rc);
-  Sleep(300);
+
+  taskkillExe := ExpandConstant('{sys}\taskkill.exe');
+  Exec(taskkillExe, '/IM LockSuite.UI.exe', '', SW_HIDE, ewWaitUntilTerminated, rc);
+  AppendInstallLog('StopUiProcesses (cierre ordenado): rc=' + IntToStr(rc));
+  exited := WaitProcessExited('LockSuite.UI.exe', 3000);
+  if not exited then
+  begin
+    Exec(taskkillExe, '/F /IM LockSuite.UI.exe', '', SW_HIDE, ewWaitUntilTerminated, rc);
+    exited := WaitProcessExited('LockSuite.UI.exe', 5000);
+    AppendInstallLog('StopUiProcesses (/F): rc=' + IntToStr(rc) + ' exited=' + IntToStr(Ord(exited)));
+  end;
+end;
+
+procedure RelaunchUiForActiveUser(const UiExePath: String);
+var
+  psExe, psCmd, escapedUi: String;
+  rc: Integer;
+begin
+  if not FileExists(UiExePath) then
+  begin
+    AppendInstallLog('RelaunchUiForActiveUser: no existe ' + UiExePath);
+    Exit;
+  end;
+
+  escapedUi := UiExePath;
+  StringChangeEx(escapedUi, '''', '''''', True);
+
+  psExe := ExpandConstant('{sys}\WindowsPowerShell\v1.0\powershell.exe');
+  psCmd :=
+    '$q = [char]34; ' +
+    '$ui = ''' + escapedUi + '''; ' +
+    '$u = (Get-CimInstance Win32_ComputerSystem -ErrorAction SilentlyContinue).UserName; ' +
+    'if ([string]::IsNullOrWhiteSpace($u)) { ' +
+    '  $exp = Get-CimInstance -ClassName Win32_Process -ErrorAction SilentlyContinue | Where-Object { $_.Name -eq ''explorer.exe'' } | Select-Object -First 1; ' +
+    '  if ($exp) { $o = Invoke-CimMethod -InputObject $exp -MethodName GetOwner -ErrorAction SilentlyContinue; if ($o -and $o.User) { $u = if ($o.Domain) { $o.Domain + ''\'' + $o.User } else { $o.User } } } ' +
+    '}; ' +
+    'if ([string]::IsNullOrWhiteSpace($u)) { exit 2 }; ' +
+    '$tn = ''LockSuiteUiRelaunch_'' + [Guid]::NewGuid().ToString(''N'').Substring(0, 8); ' +
+    '$tr = $q + $ui + $q; ' +
+    '& schtasks.exe /Create /TN $tn /TR $tr /SC ONCE /ST 00:00 /RU $u /IT /RL LIMITED /F | Out-Null; ' +
+    '$cRc = $LASTEXITCODE; ' +
+    'if ($cRc -ne 0) { exit $cRc }; ' +
+    '& schtasks.exe /Run /TN $tn | Out-Null; ' +
+    '$rRc = $LASTEXITCODE; ' +
+    'Start-Sleep -Milliseconds 500; ' +
+    '& schtasks.exe /Delete /TN $tn /F | Out-Null; ' +
+    'exit $rRc';
+
+  Exec(psExe, '-NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -Command "' + psCmd + '"', '', SW_HIDE, ewWaitUntilTerminated, rc);
+  AppendInstallLog('RelaunchUiForActiveUser (' + UiExePath + '): rc=' + IntToStr(rc));
 end;
 
 procedure CurStepChanged(CurStep: TSetupStep);
 var
-  svc, tmp, action, extra, installLogHint: String;
-  rc, hours, minutes: Integer;
-  ok, installOk: Boolean;
+  svc, uiExe, scExe, tmp, action, extra, installLogHint: String;
+  rc, rc2, hours, minutes: Integer;
+  ok, installOk, startOk: Boolean;
 begin
   if CurStep = ssPostInstall then
   begin
     svc := ExpandConstant('{app}\service\{#MyServiceExeName}');
+    uiExe := ExpandConstant('{app}\ui\{#MyAppExeName}');
+    scExe := ExpandConstant('{sys}\sc.exe');
     installLogHint := ExpandConstant('{commonappdata}\LockSuite\logs\install.log');
     AppendInstallLog('--- Inicio ssPostInstall v{#MyAppVersion} ---');
 
@@ -352,39 +447,97 @@ begin
         MsgBox('No se pudo configurar el modo de prueba (codigo ' + IntToStr(rc) + ').', mbError, MB_OK);
     end;
 
-    { 3) Registrar e iniciar el servicio de filtrado (--install es idempotente en upgrades) }
+    { 3) Registrar e iniciar el servicio de filtrado (--install es idempotente en upgrades y
+         reaplica SCM failure recovery). }
     ok := Exec(svc, '--install', '', SW_HIDE, ewWaitUntilTerminated, rc);
     AppendInstallLog('--install: exec=' + IntToStr(Ord(ok)) + ' rc=' + IntToStr(rc));
     installOk := ok and (rc = 0);
     if not installOk then
     begin
+      AppendInstallLog('ERROR CRITICO: --install fallo (exec=' + IntToStr(Ord(ok)) + ', rc=' + IntToStr(rc) + ').');
+      if ServiceExistedBefore then
+      begin
+        Exec(scExe, 'start LockSuiteService', '', SW_HIDE, ewWaitUntilTerminated, rc2);
+        AppendInstallLog('Fallback sc start tras fallo de --install: rc=' + IntToStr(rc2));
+      end;
       if not WizardSilent then
         MsgBox('No se pudo registrar el servicio LockSuiteService (exec=' + IntToStr(Ord(ok)) + ', codigo=' + IntToStr(rc) + ').' + #13#10#13#10 +
                'Revise ' + installLogHint + ' y ejecute el instalador como Administrador.', mbCriticalError, MB_OK);
-      Exit;
+      Abort;
     end;
 
     ok := Exec(svc, '--start', '', SW_HIDE, ewWaitUntilTerminated, rc);
     AppendInstallLog('--start: exec=' + IntToStr(Ord(ok)) + ' rc=' + IntToStr(rc));
     { 1056 = ERROR_SERVICE_ALREADY_RUNNING }
-    if (not ok) or ((rc <> 0) and (rc <> 1056)) then
+    startOk := ok and ((rc = 0) or (rc = 1056));
+    if not startOk then
+    begin
+      AppendInstallLog('ADVERTENCIA: --start fallo (exec=' + IntToStr(Ord(ok)) + ', rc=' + IntToStr(rc) + '). Intentando sc start...');
+      if Exec(scExe, 'start LockSuiteService', '', SW_HIDE, ewWaitUntilTerminated, rc2) and ((rc2 = 0) or (rc2 = 1056)) then
+      begin
+        AppendInstallLog('sc start de respaldo tuvo exito (rc=' + IntToStr(rc2) + ').');
+        startOk := True;
+      end
+      else
+      begin
+        AppendInstallLog('ERROR CRITICO: sc start de respaldo tambien fallo (rc=' + IntToStr(rc2) + ').');
+      end;
+    end;
+
+    if not startOk then
     begin
       if not WizardSilent then
         MsgBox('El servicio se registro, pero no pudo iniciarse (exec=' + IntToStr(Ord(ok)) + ', codigo=' + IntToStr(rc) + ').' + #13#10#13#10 +
                'Revise ' + installLogHint + ' o el Visor de Eventos de Windows.', mbCriticalError, MB_OK);
+      Abort;
+    end;
+
+    { 4) En actualizaciones silenciosas, relanzar LockSuite.UI.exe en la sesion del usuario
+         solo si estaba abierta en PrepareToInstall (si ya se cerro con auto-relaunch, UiWasRunning=False). }
+    if WizardSilent and UiWasRunning then
+    begin
+      RelaunchUiForActiveUser(uiExe);
     end;
   end;
 end;
 
 function WaitServiceStoppedOnce(): Boolean;
 var
-  psExe: String;
-  rc: Integer;
+  cmdExe, scExe, outFile, upperOut: String;
+  i, rc: Integer;
+  rawOut: AnsiString;
 begin
-  psExe := ExpandConstant('{sys}\WindowsPowerShell\v1.0\powershell.exe');
-  Result := Exec(psExe,
-    '-NoProfile -WindowStyle Hidden -Command "for ($i = 0; $i -lt 30; $i++) { $s = Get-Service -Name ''LockSuiteService'' -ErrorAction SilentlyContinue; if ($null -eq $s -or $s.Status -eq ''Stopped'') { exit 0 }; Start-Sleep -Milliseconds 500 }; exit 1"',
-    '', SW_HIDE, ewWaitUntilTerminated, rc) and (rc = 0);
+  Result := False;
+  cmdExe := ExpandConstant('{sys}\cmd.exe');
+  scExe := ExpandConstant('{sys}\sc.exe');
+  outFile := ExpandConstant('{tmp}\ls_scq.txt');
+
+  { Espera hasta 35 s (70 x 500 ms) cubriendo PowerShellTimeoutMs (25 s) + Rollback de WFP. }
+  for i := 1 to 70 do
+  begin
+    DeleteFile(outFile);
+    Exec(cmdExe, '/c ""' + scExe + '" query LockSuiteService > "' + outFile + '" 2>&1"', '', SW_HIDE, ewWaitUntilTerminated, rc);
+    if rc = 1060 then
+    begin
+      DeleteFile(outFile);
+      Result := True;
+      Exit;
+    end;
+
+    if LoadStringFromFile(outFile, rawOut) then
+    begin
+      upperOut := UpperCase(String(rawOut));
+      if (Pos('STOPPED', upperOut) > 0) or (Pos(': 1 ', upperOut) > 0) or (Pos('1060', upperOut) > 0) then
+      begin
+        DeleteFile(outFile);
+        Result := True;
+        Exit;
+      end;
+    end;
+    Sleep(500);
+  end;
+
+  DeleteFile(outFile);
 end;
 
 { En una actualizacion, reparar ACLs previas (por si venian rotas de v0.6.0-0.6.4), detener
@@ -392,21 +545,57 @@ end;
   En una instalacion limpia estos comandos son inofensivos. }
 function PrepareToInstall(var NeedsRestart: Boolean): String;
 var
-  scExe, taskkillExe: String;
+  scExe, taskkillExe, svcPath: String;
   rc: Integer;
+  stopped, exited: Boolean;
 begin
   Result := '';
   NeedsRestart := False;
   scExe := ExpandConstant('{sys}\sc.exe');
   taskkillExe := ExpandConstant('{sys}\taskkill.exe');
+  svcPath := ExpandConstant('{app}\service\{#MyServiceExeName}');
+
+  ServiceExistedBefore := IsServiceInstalled();
+  UiWasRunning := IsProcessRunning('LockSuite.UI.exe');
+  AppendInstallLog('--- Inicio PrepareToInstall v{#MyAppVersion} (Silent=' + IntToStr(Ord(WizardSilent)) +
+    ', ServiceExisted=' + IntToStr(Ord(ServiceExistedBefore)) +
+    ', UiWasRunning=' + IntToStr(Ord(UiWasRunning)) + ') ---');
 
   RepairExistingAcls();
-  Exec(scExe, 'stop LockSuiteService', '', SW_HIDE, ewWaitUntilTerminated, rc);
-  if not WaitServiceStoppedOnce() then
+
+  if ServiceExistedBefore then
   begin
-    Exec(taskkillExe, '/F /IM LockSuite.Service.exe', '', SW_HIDE, ewWaitUntilTerminated, rc);
-    Sleep(500);
+    { Desactivar temporalmente SCM failure recovery para que SCM no reinicie el binario viejo en medio del upgrade. }
+    Exec(scExe, 'failure LockSuiteService reset= 0 actions= ""', '', SW_HIDE, ewWaitUntilTerminated, rc);
+    AppendInstallLog('sc failure reset: rc=' + IntToStr(rc));
+    Exec(scExe, 'failureflag LockSuiteService 0', '', SW_HIDE, ewWaitUntilTerminated, rc);
+    AppendInstallLog('sc failureflag 0: rc=' + IntToStr(rc));
+
+    Exec(scExe, 'stop LockSuiteService', '', SW_HIDE, ewWaitUntilTerminated, rc);
+    AppendInstallLog('sc stop LockSuiteService: rc=' + IntToStr(rc));
+
+    stopped := WaitServiceStoppedOnce();
+    AppendInstallLog('WaitServiceStoppedOnce (35s): stopped=' + IntToStr(Ord(stopped)));
+
+    if not stopped then
+    begin
+      Exec(taskkillExe, '/F /IM LockSuite.Service.exe', '', SW_HIDE, ewWaitUntilTerminated, rc);
+      exited := WaitProcessExited('LockSuite.Service.exe', 10000);
+      AppendInstallLog('taskkill /F LockSuite.Service.exe: rc=' + IntToStr(rc) + ' exited=' + IntToStr(Ord(exited)));
+
+      if FileExists(svcPath) then
+      begin
+        Exec(svcPath, '--reset-wfp', '', SW_HIDE, ewWaitUntilTerminated, rc);
+        AppendInstallLog('LockSuite.Service.exe --reset-wfp tras timeout: rc=' + IntToStr(rc));
+      end;
+    end
+    else
+    begin
+      exited := WaitProcessExited('LockSuite.Service.exe', 5000);
+      AppendInstallLog('WaitProcessExited post-stop: exited=' + IntToStr(Ord(exited)));
+    end;
   end;
+
   StopUiProcesses();
 end;
 
@@ -417,17 +606,23 @@ var
 begin
   if CurUninstallStep = usUninstall then
   begin
+    AppendInstallLog('--- Inicio usUninstall ---');
     StopUiProcesses();
     RepairExistingAcls();
   end
   else if CurUninstallStep = usPostUninstall then
   begin
-    { Limpieza de respaldo por si LockSuite.Service.exe no pudo ejecutarse durante UninstallRun }
-    scExe := ExpandConstant('{sys}\sc.exe');
-    psExe := ExpandConstant('{sys}\WindowsPowerShell\v1.0\powershell.exe');
-    Exec(scExe, 'stop LockSuiteService', '', SW_HIDE, ewWaitUntilTerminated, rc);
-    Exec(scExe, 'delete LockSuiteService', '', SW_HIDE, ewWaitUntilTerminated, rc);
-    Exec(psExe, '-NoProfile -WindowStyle Hidden -Command "Get-DnsClientNrptRule | Where-Object { $_.Comment -eq ''LockSuiteDNS'' } | Remove-DnsClientNrptRule -Force -ErrorAction SilentlyContinue"', '', SW_HIDE, ewWaitUntilTerminated, rc);
+    { Limpieza de respaldo solo si el servicio sigue presente (p. ej. si --uninstall no pudo correr). }
+    if IsServiceInstalled() then
+    begin
+      scExe := ExpandConstant('{sys}\sc.exe');
+      psExe := ExpandConstant('{sys}\WindowsPowerShell\v1.0\powershell.exe');
+      Exec(scExe, 'stop LockSuiteService', '', SW_HIDE, ewWaitUntilTerminated, rc);
+      WaitServiceStoppedOnce();
+      Exec(scExe, 'delete LockSuiteService', '', SW_HIDE, ewWaitUntilTerminated, rc);
+      Exec(psExe, '-NoProfile -WindowStyle Hidden -Command "Get-DnsClientNrptRule | Where-Object { $_.Comment -eq ''LockSuiteDNS'' } | Remove-DnsClientNrptRule -Force -ErrorAction SilentlyContinue"', '', SW_HIDE, ewWaitUntilTerminated, rc);
+      AppendInstallLog('usPostUninstall fallback ejecutado (el servicio aun existia).');
+    end;
   end;
 end;
 

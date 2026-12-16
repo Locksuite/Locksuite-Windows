@@ -1,6 +1,8 @@
 using System;
+using System.Collections.Concurrent;
 using System.IO;
 using System.IO.Pipes;
+using System.Linq;
 using System.Security.AccessControl;
 using System.Security.Principal;
 using System.Text;
@@ -15,6 +17,7 @@ using LockSuite.Service.Learning;
 using LockSuite.Service.Proxy;
 using LockSuite.Service.Security;
 using LockSuite.Service.Trial;
+using LockSuite.Service.Updates;
 using LockSuite.Service.Wfp;
 using Microsoft.Extensions.Logging;
 
@@ -22,8 +25,12 @@ namespace LockSuite.Service.Ipc;
 
 public sealed class NamedPipeServer : IDisposable
 {
-    private const int MaxRequestLineChars = IpcConstants.MaxRequestLineChars; // 256 KB máx por petición (cierra DoS OOM)
+    private const int MaxRequestLineChars = IpcConstants.MaxRequestLineChars; // 512 KB máx por petición (cierra DoS OOM)
     private const int MaxConcurrentClients = 32;
+
+    private static readonly TimeSpan ClientReadTimeout = TimeSpan.FromSeconds(30);
+    private static readonly TimeSpan RequestExecutionTimeout = TimeSpan.FromSeconds(30);
+    private static readonly TimeSpan ClientWriteTimeout = TimeSpan.FromSeconds(5);
 
     private readonly ILogger<NamedPipeServer> _logger;
     private readonly ConfigManager _configManager;
@@ -36,11 +43,15 @@ public sealed class NamedPipeServer : IDisposable
     private readonly SniProxy? _sniProxy;
     private readonly DnsConfigurator? _dnsConfigurator;
     private readonly FeedbackManager? _feedbackManager;
+    private readonly UpdateManager? _updateManager;
     private readonly string _pipeName;
 
+    private readonly object _lifecycleLock = new();
+    private readonly ConcurrentDictionary<Task, byte> _clientTasks = new();
     private CancellationTokenSource? _cts;
     private Task? _serverTask;
     private int _activeClients;
+    private bool _disposed;
 
     public NamedPipeServer(
         ILogger<NamedPipeServer> logger,
@@ -54,7 +65,8 @@ public sealed class NamedPipeServer : IDisposable
         LockSuite.Service.CaptivePortal.CaptivePortalManager? captivePortal = null,
         SniProxy? sniProxy = null,
         DnsConfigurator? dnsConfigurator = null,
-        FeedbackManager? feedbackManager = null)
+        FeedbackManager? feedbackManager = null,
+        UpdateManager? updateManager = null)
     {
         _logger = logger;
         _configManager = configManager;
@@ -67,55 +79,114 @@ public sealed class NamedPipeServer : IDisposable
         _sniProxy = sniProxy;
         _dnsConfigurator = dnsConfigurator;
         _feedbackManager = feedbackManager;
+        _updateManager = updateManager;
         _pipeName = pipeName ?? IpcConstants.PipeName;
     }
 
     public void Start()
     {
-        if (_serverTask != null) return;
+        lock (_lifecycleLock)
+        {
+            if (_disposed || _serverTask != null) return;
 
-        _cts = new CancellationTokenSource();
-        _serverTask = Task.Run(() => ServerLoopAsync(_cts.Token));
+            _cts = new CancellationTokenSource();
+            var token = _cts.Token;
+            _serverTask = Task.Run(() => ServerLoopAsync(token), CancellationToken.None);
+        }
+
         _logger.LogInformation("Servidor IPC de Named Pipe iniciado en '{PipeName}'", _pipeName);
     }
 
     public void Stop()
     {
-        _cts?.Cancel();
-        _serverTask = null;
+        StopInternal(disposeCts: false);
         _logger.LogInformation("Servidor IPC de Named Pipe detenido");
+    }
+
+    private void StopInternal(bool disposeCts)
+    {
+        CancellationTokenSource? ctsToCancel;
+        Task? serverTask;
+        Task[] clientTasks;
+
+        lock (_lifecycleLock)
+        {
+            ctsToCancel = _cts;
+            serverTask = _serverTask;
+            clientTasks = _clientTasks.Keys.ToArray();
+            _serverTask = null;
+            if (disposeCts)
+            {
+                _cts = null;
+            }
+        }
+
+        if (ctsToCancel != null)
+        {
+            try { ctsToCancel.Cancel(); } catch (ObjectDisposedException) { }
+        }
+
+        try
+        {
+            var waitList = clientTasks.Append(serverTask).Where(t => t != null).Cast<Task>().ToArray();
+            if (waitList.Length > 0)
+            {
+                Task.WhenAll(waitList).Wait(TimeSpan.FromSeconds(2));
+            }
+        }
+        catch { }
+
+        if (disposeCts && ctsToCancel != null)
+        {
+            try { ctsToCancel.Dispose(); } catch (ObjectDisposedException) { }
+        }
     }
 
     private async Task ServerLoopAsync(CancellationToken token)
     {
         while (!token.IsCancellationRequested)
         {
+            NamedPipeServerStream? pipeServer = null;
+            bool handedOff = false;
+
             try
             {
-                var pipeServer = CreatePipeServer(_pipeName, _logger);
-                await pipeServer.WaitForConnectionAsync(token);
+                pipeServer = CreatePipeServer(_pipeName, _logger);
+                await pipeServer.WaitForConnectionAsync(token).ConfigureAwait(false);
 
                 if (Interlocked.Increment(ref _activeClients) > MaxConcurrentClients)
                 {
                     Interlocked.Decrement(ref _activeClients);
                     try { pipeServer.Dispose(); } catch { }
+                    pipeServer = null;
+                    await Task.Delay(50, token).ConfigureAwait(false);
                     continue;
                 }
 
-                _ = Task.Run(async () =>
+                var clientPipe = pipeServer;
+                handedOff = true;
+                Task clientTask = Task.Run(async () =>
                 {
                     try
                     {
-                        using (pipeServer)
+                        using (clientPipe)
                         {
-                            await HandleClientAsync(pipeServer, token);
+                            await HandleClientAsync(clientPipe, token).ConfigureAwait(false);
                         }
                     }
                     finally
                     {
                         Interlocked.Decrement(ref _activeClients);
                     }
-                }, token);
+                }, CancellationToken.None);
+
+                _clientTasks.TryAdd(clientTask, 0);
+                _ = clientTask.ContinueWith(
+                    static (t, state) => ((ConcurrentDictionary<Task, byte>)state!).TryRemove(t, out _),
+                    _clientTasks,
+                    CancellationToken.None,
+                    TaskContinuationOptions.ExecuteSynchronously,
+                    TaskScheduler.Default);
             }
             catch (OperationCanceledException)
             {
@@ -126,7 +197,15 @@ public sealed class NamedPipeServer : IDisposable
                 if (!token.IsCancellationRequested)
                 {
                     _logger.LogWarning(ex, "Error en el bucle del servidor Named Pipe");
-                    await Task.Delay(200, token);
+                    try { await Task.Delay(200, token).ConfigureAwait(false); }
+                    catch (OperationCanceledException) { break; }
+                }
+            }
+            finally
+            {
+                if (!handedOff && pipeServer != null)
+                {
+                    try { pipeServer.Dispose(); } catch { }
                 }
             }
         }
@@ -178,10 +257,6 @@ public sealed class NamedPipeServer : IDisposable
             PipeOptions.Asynchronous);
     }
 
-    // Una conexion IPC legitima envia su peticion de inmediato; si no llega nada en este tiempo
-    // se cierra, para que un cliente colgado no retenga recursos del servicio indefinidamente.
-    private static readonly TimeSpan ClientIdleTimeout = TimeSpan.FromSeconds(30);
-
     private async Task HandleClientAsync(NamedPipeServerStream pipe, CancellationToken token)
     {
         using var writer = new StreamWriter(pipe, LockSuiteClient.IpcEncoding, bufferSize: 4096, leaveOpen: true);
@@ -191,10 +266,13 @@ public sealed class NamedPipeServer : IDisposable
         {
             while (!token.IsCancellationRequested && pipe.IsConnected)
             {
-                using var idle = CancellationTokenSource.CreateLinkedTokenSource(token);
-                idle.CancelAfter(ClientIdleTimeout);
+                string? line;
+                using (var readCts = CancellationTokenSource.CreateLinkedTokenSource(token))
+                {
+                    readCts.CancelAfter(ClientReadTimeout);
+                    line = await lineReader.ReadLineAsync(readCts.Token).ConfigureAwait(false);
+                }
 
-                string? line = await lineReader.ReadLineAsync(idle.Token);
                 if (line == null) break;
 
                 IpcRequest? request;
@@ -214,12 +292,16 @@ public sealed class NamedPipeServer : IDisposable
                 }
                 else
                 {
-                    response = await ProcessRequestAsync(request, idle.Token);
+                    using var execCts = CancellationTokenSource.CreateLinkedTokenSource(token);
+                    execCts.CancelAfter(RequestExecutionTimeout);
+                    response = await ProcessRequestAsync(request, execCts.Token).ConfigureAwait(false);
                 }
 
                 string responseJson = IpcResponse.Serialize(response);
-                await writer.WriteLineAsync(responseJson.AsMemory(), idle.Token);
-                await writer.FlushAsync(idle.Token);
+                using var writeCts = CancellationTokenSource.CreateLinkedTokenSource(token);
+                writeCts.CancelAfter(ClientWriteTimeout);
+                await writer.WriteLineAsync(responseJson.AsMemory(), writeCts.Token).ConfigureAwait(false);
+                await writer.FlushAsync(writeCts.Token).ConfigureAwait(false);
             }
         }
         catch (InvalidOperationException ex)
@@ -228,10 +310,10 @@ public sealed class NamedPipeServer : IDisposable
             try
             {
                 using var errCts = CancellationTokenSource.CreateLinkedTokenSource(token);
-                errCts.CancelAfter(500);
+                errCts.CancelAfter(ClientWriteTimeout);
                 string errJson = IpcResponse.Serialize(IpcResponse.Fail(ex.Message));
-                await writer.WriteLineAsync(errJson.AsMemory(), errCts.Token);
-                await writer.FlushAsync(errCts.Token);
+                await writer.WriteLineAsync(errJson.AsMemory(), errCts.Token).ConfigureAwait(false);
+                await writer.FlushAsync(errCts.Token).ConfigureAwait(false);
             }
             catch { }
         }
@@ -317,26 +399,36 @@ public sealed class NamedPipeServer : IDisposable
         {
             try
             {
-                if (_captivePortal == null) return IpcResponse.Fail("Modo portal cautivo no disponible");
-                int minutes = int.TryParse(request.Payload, out int m) ? m : LockSuite.Service.CaptivePortal.CaptivePortalManager.DefaultMinutes;
-                int opened = _captivePortal.Start(minutes);
-                if (opened <= 0)
+                if (!TryStartCaptivePortal(request.Payload, out int opened, out var failure))
                 {
-                    return IpcResponse.Fail("No se encontró una red local (¿el equipo está conectado a la Wi-Fi?).");
+                    return failure!;
                 }
 
-                await _captivePortal.WaitForInitialProbeAsync(TimeSpan.FromMilliseconds(3500), ct);
-                var result = new StartCaptivePortalResultDto
-                {
-                    OpenedCount = opened,
-                    PortalUrl = _captivePortal.LastDetectedPortalUrl,
-                    Outcome = _captivePortal.LastProbeOutcome.ToString()
-                };
-                return IpcResponse.Ok(JsonSerializer.Serialize(result));
+                await _captivePortal!.WaitForInitialProbeAsync(TimeSpan.FromMilliseconds(3500), ct).ConfigureAwait(false);
+                return BuildStartCaptivePortalSuccessResponse(opened);
             }
             catch (Exception ex)
             {
                 _logger.LogError(ex, "Error al iniciar modo portal cautivo");
+                return IpcResponse.Fail($"Error interno: {ex.Message}");
+            }
+        }
+
+        if (string.Equals(request.Command, "CheckForUpdates", StringComparison.Ordinal))
+        {
+            try
+            {
+                if (_updateManager == null)
+                {
+                    return IpcResponse.Fail("El verificador de actualizaciones no está disponible.");
+                }
+
+                var status = await _updateManager.TriggerCheckNowAsync(applyIfAvailable: true).ConfigureAwait(false);
+                return IpcResponse.Ok(JsonSerializer.Serialize(status));
+            }
+            catch (Exception ex)
+            {
+                _logger.LogError(ex, "Error al procesar CheckForUpdates");
                 return IpcResponse.Fail($"Error interno: {ex.Message}");
             }
         }
@@ -411,9 +503,18 @@ public sealed class NamedPipeServer : IDisposable
                         SniBlockedConnections = _sniProxy?.BlockedConnections ?? 0,
                         IsNrptApplied = _dnsConfigurator?.IsNrptApplied ?? false,
                         CaptivePortalUrl = _captivePortal?.LastDetectedPortalUrl,
-                        ServiceVersion = Program.Version
+                        ServiceVersion = Program.Version,
+                        UpdateStatus = _updateManager?.GetStatus()
                     };
                     return IpcResponse.Ok(JsonSerializer.Serialize(status));
+
+                case "CheckForUpdates":
+                    if (_updateManager == null)
+                    {
+                        return IpcResponse.Fail("El verificador de actualizaciones no está disponible.");
+                    }
+                    var updateDto = _updateManager.TriggerCheckNowAsync(applyIfAvailable: true).GetAwaiter().GetResult();
+                    return IpcResponse.Ok(JsonSerializer.Serialize(updateDto));
 
                 case "GetConfig":
                     return IpcResponse.Ok(_configManager.GetConfigJson());
@@ -480,8 +581,24 @@ public sealed class NamedPipeServer : IDisposable
 
                 case "SaveConfig":
                     if (!RequireAuth(request)) return IpcResponse.Fail("No autorizado");
-                    if (string.IsNullOrWhiteSpace(request.Payload)) return IpcResponse.Fail("Configuración vacía");
-                    var newConfig = WhitelistConfig.FromJson(request.Payload);
+                    if (string.IsNullOrWhiteSpace(request.Payload) ||
+                        string.Equals(request.Payload.Trim(), "null", StringComparison.OrdinalIgnoreCase))
+                    {
+                        return IpcResponse.Fail("Configuración vacía o nula");
+                    }
+                    WhitelistConfig? newConfig;
+                    try
+                    {
+                        newConfig = JsonSerializer.Deserialize<WhitelistConfig>(request.Payload);
+                    }
+                    catch (JsonException)
+                    {
+                        return IpcResponse.Fail("Formato de configuración JSON inválido");
+                    }
+                    if (newConfig == null)
+                    {
+                        return IpcResponse.Fail("Configuración inválida o nula");
+                    }
                     newConfig.Packs ??= new();
                     foreach (var pack in newConfig.Packs)
                     {
@@ -514,6 +631,16 @@ public sealed class NamedPipeServer : IDisposable
                     }
                     bool added = _configManager.AddDomain(addDto.Domain, addDto.PackName, out string? addErr);
                     return added ? IpcResponse.Ok() : IpcResponse.Fail(addErr ?? "No se pudo agregar el dominio");
+
+                case "AddBlockedDomain":
+                    if (!RequireAuth(request)) return IpcResponse.Fail("No autorizado");
+                    var addBlockDto = JsonSerializer.Deserialize<AddDomainDto>(request.Payload ?? "{}");
+                    if (addBlockDto == null || string.IsNullOrWhiteSpace(addBlockDto.Domain))
+                    {
+                        return IpcResponse.Fail("Dominio inválido");
+                    }
+                    bool addedBlock = _configManager.AddBlockedDomain(addBlockDto.Domain, out string? blockErr);
+                    return addedBlock ? IpcResponse.Ok() : IpcResponse.Fail(blockErr ?? "No se pudo agregar el dominio bloqueado");
 
                 case "RemoveDomain":
                     if (!RequireAuth(request)) return IpcResponse.Fail("No autorizado");
@@ -550,18 +677,19 @@ public sealed class NamedPipeServer : IDisposable
                     if (decideDto == null) return IpcResponse.Fail("Datos inválidos");
                     if (decideDto.Keep)
                     {
-                        // Conservar es la acción protectora: siempre permitida.
-                        _trialManager.Decide(true);
-                        return IpcResponse.Ok();
+                        // Conservar es la acción protectora: siempre permitida (salvo si ya se está desinstalando).
+                        return _trialManager.Decide(true, isAuthorized: true, out string? keepErr)
+                            ? IpcResponse.Ok()
+                            : IpcResponse.Fail(keepErr ?? "No se pudo conservar LockSuite.");
                     }
                     // Quitar: si la prueba se configuró con "pedir contraseña del tutor", exigir sesión válida.
                     bool hasAuth = RequireAuth(request);
                     if (_trialManager.RequiresTutorToRemove && !hasAuth)
                         return IpcResponse.Fail("Se requiere la contraseña del tutor para quitar LockSuite");
 
-                    bool success = _trialManager.Decide(false, isAuthorized: hasAuth);
+                    bool success = _trialManager.Decide(false, isAuthorized: hasAuth, out string? decideErr);
                     if (!success)
-                        return IpcResponse.Fail("No se puede quitar LockSuite antes de que venza el período de prueba a menos que se cuente con autorización del tutor.");
+                        return IpcResponse.Fail(decideErr ?? "No se puede quitar LockSuite antes de que venza el período de prueba a menos que se cuente con autorización del tutor.");
 
                     return IpcResponse.Ok();
 
@@ -584,22 +712,11 @@ public sealed class NamedPipeServer : IDisposable
                     return IpcResponse.Ok();
 
                 case "StartCaptivePortal":
-                {
-                    if (_captivePortal == null) return IpcResponse.Fail("Modo portal cautivo no disponible");
-                    int minutes = int.TryParse(request.Payload, out int m) ? m : LockSuite.Service.CaptivePortal.CaptivePortalManager.DefaultMinutes;
-                    int opened = _captivePortal.Start(minutes);
-                    if (opened <= 0)
+                    if (!TryStartCaptivePortal(request.Payload, out int opened, out var failure))
                     {
-                        return IpcResponse.Fail("No se encontró una red local (¿el equipo está conectado a la Wi-Fi?).");
+                        return failure!;
                     }
-                    var result = new StartCaptivePortalResultDto
-                    {
-                        OpenedCount = opened,
-                        PortalUrl = _captivePortal.LastDetectedPortalUrl,
-                        Outcome = _captivePortal.LastProbeOutcome.ToString()
-                    };
-                    return IpcResponse.Ok(JsonSerializer.Serialize(result));
-                }
+                    return BuildStartCaptivePortalSuccessResponse(opened);
 
                 case "EndCaptivePortal":
                     _captivePortal?.End();
@@ -616,6 +733,39 @@ public sealed class NamedPipeServer : IDisposable
         }
     }
 
+    private bool TryStartCaptivePortal(string? payload, out int opened, out IpcResponse? failureResponse)
+    {
+        opened = 0;
+        failureResponse = null;
+
+        if (_captivePortal == null)
+        {
+            failureResponse = IpcResponse.Fail("Modo portal cautivo no disponible");
+            return false;
+        }
+
+        int minutes = int.TryParse(payload, out int m) ? m : LockSuite.Service.CaptivePortal.CaptivePortalManager.DefaultMinutes;
+        opened = _captivePortal.Start(minutes);
+        if (opened <= 0)
+        {
+            failureResponse = IpcResponse.Fail("No se encontró una red local (¿el equipo está conectado a la Wi-Fi?).");
+            return false;
+        }
+
+        return true;
+    }
+
+    private IpcResponse BuildStartCaptivePortalSuccessResponse(int opened)
+    {
+        var result = new StartCaptivePortalResultDto
+        {
+            OpenedCount = opened,
+            PortalUrl = _captivePortal!.LastDetectedPortalUrl,
+            Outcome = _captivePortal.LastProbeOutcome.ToString()
+        };
+        return IpcResponse.Ok(JsonSerializer.Serialize(result));
+    }
+
     private bool RequireAuth(IpcRequest request)
     {
         if (string.IsNullOrWhiteSpace(request.SessionToken)) return false;
@@ -624,7 +774,11 @@ public sealed class NamedPipeServer : IDisposable
 
     public void Dispose()
     {
-        Stop();
-        _cts?.Dispose();
+        lock (_lifecycleLock)
+        {
+            if (_disposed) return;
+            _disposed = true;
+        }
+        StopInternal(disposeCts: true);
     }
 }

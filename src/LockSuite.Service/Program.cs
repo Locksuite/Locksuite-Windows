@@ -2,6 +2,7 @@ using System;
 using System.Diagnostics;
 using System.IO;
 using System.Linq;
+using System.Threading;
 using LockSuite.Core;
 using LockSuite.Service.Config;
 using LockSuite.Service.Dns;
@@ -26,6 +27,9 @@ public static class Program
     public const string Version = "0.6.7";
 
     public static int Main(string[] args)
+        => DispatchMain(args);
+
+    internal static int DispatchMain(string[] args, Func<string[], bool, int>? hostRunner = null)
     {
         if (args.Length > 0)
         {
@@ -51,12 +55,23 @@ public static class Program
                 case "--run":
                 case "--console":
                 case "--test-wfp":
-                    return RunConsole(args);
+                    return RunConsole(args, hostRunner);
                 case "--help":
                 case "-h":
                     PrintHelp();
                     return 0;
             }
+
+            if (args[0].StartsWith("-", StringComparison.Ordinal) && !IsKnownHostSwitch(args[0]))
+            {
+                Console.Error.WriteLine($"Opción desconocida: '{args[0]}'. Usá --help para ver las opciones disponibles.");
+                return 2;
+            }
+        }
+
+        if (hostRunner != null)
+        {
+            return hostRunner(args, false);
         }
 
         // Ejecución como servicio de Windows (o fallback a consola)
@@ -72,7 +87,15 @@ public static class Program
         }
     }
 
-    private static int RunConsole(string[] args)
+    private static bool IsKnownHostSwitch(string arg)
+    {
+        string key = arg.Split('=', 2)[0];
+        return string.Equals(key, "--environment", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(key, "--contentRoot", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(key, "--applicationName", StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static int RunConsole(string[] args, Func<string[], bool, int>? hostRunner = null)
     {
         Console.WriteLine("==================================================");
         Console.WriteLine($"  LockSuite Service {Version} — Modo Consola      ");
@@ -82,6 +105,11 @@ public static class Program
         if (testWfp)
         {
             Console.WriteLine("AVISO: Modo --test-wfp activo con auto-rollback en 30s.");
+        }
+
+        if (hostRunner != null)
+        {
+            return hostRunner(args, testWfp);
         }
 
         try
@@ -144,6 +172,10 @@ public static class Program
                     sp.GetRequiredService<DnsConfigurator>(),
                     sp.GetRequiredService<SniProxy>(),
                     sp.GetRequiredService<LockSuite.Service.CaptivePortal.CaptivePortalManager>()));
+                services.AddSingleton<UpdateManager>(sp => new UpdateManager(
+                    sp.GetRequiredService<ILogger<UpdateManager>>(),
+                    null,
+                    sp.GetRequiredService<DnsResolver>()));
                 services.AddSingleton<NamedPipeServer>(sp => new NamedPipeServer(
                     sp.GetRequiredService<ILogger<NamedPipeServer>>(),
                     sp.GetRequiredService<ConfigManager>(),
@@ -156,11 +188,8 @@ public static class Program
                     sp.GetRequiredService<LockSuite.Service.CaptivePortal.CaptivePortalManager>(),
                     sp.GetRequiredService<SniProxy>(),
                     sp.GetRequiredService<DnsConfigurator>(),
-                    sp.GetRequiredService<FeedbackManager>()));
-                services.AddSingleton<UpdateManager>(sp => new UpdateManager(
-                    sp.GetRequiredService<ILogger<UpdateManager>>(),
-                    null,
-                    sp.GetRequiredService<DnsResolver>()));
+                    sp.GetRequiredService<FeedbackManager>(),
+                    sp.GetRequiredService<UpdateManager>()));
                 services.AddSingleton<TrialManager>();
 
                 services.AddHostedService(sp => new Worker(
@@ -265,6 +294,11 @@ public static class Program
             if (a == "autoremove") action = TrialEndAction.AutoRemove;
             else if (a == "prompt") action = TrialEndAction.Prompt;
             else if (a == "tutorlock") tutorLock = true;
+            else
+            {
+                Console.Error.WriteLine($"Opción desconocida en --set-trial: '{args[i]}'");
+                return 2;
+            }
         }
 
         using var lf = CreateCliLoggerFactory();
@@ -342,8 +376,11 @@ public static class Program
     internal static int InstallServiceCore(
         string exePath,
         Func<string, (int ExitCode, string StdOut, string StdErr)> runSc,
-        Action<string>? log = null)
+        Action<string>? log = null,
+        Action<int>? sleepMs = null)
     {
+        sleepMs ??= Thread.Sleep;
+
         void LogLine(string msg)
         {
             log?.Invoke(msg);
@@ -359,6 +396,21 @@ public static class Program
         LogLine($"Instalando servicio '{ServiceName}' (binario: {exePath})...");
         string scArgs = $"create {ServiceName} binPath= \"\\\"{exePath}\\\"\" start= auto depend= BFE DisplayName= \"{DisplayName}\"";
         var createRes = runSc(scArgs);
+
+        // 1072 = ERROR_SERVICE_MARKED_FOR_DELETE (otra instancia de services.msc o cierre previo aún reteniendo el handle).
+        for (int attempt = 0; createRes.ExitCode == 1072 && attempt < 5; attempt++)
+        {
+            LogLine($"El servicio '{ServiceName}' está marcado para eliminación (1072); reintentando ({attempt + 1}/5)...");
+            sleepMs(1000);
+            createRes = runSc(scArgs);
+        }
+
+        if (createRes.ExitCode == 1072)
+        {
+            LogErr($"El servicio '{ServiceName}' sigue marcado para eliminación (código 1072). Cerrá services.msc / Visor de Eventos o reiniciá Windows.");
+            return 1072;
+        }
+
         if (createRes.ExitCode != 0)
         {
             // 1073 = ERROR_SERVICE_EXISTS. También puede ocurrir si ya existía con otro estado; verificamos query.
@@ -406,20 +458,72 @@ public static class Program
 
     private static int UninstallService()
     {
-        AppendCliLog($"Desinstalando servicio '{ServiceName}'...");
+        return UninstallServiceCore(RunScDetailed, Thread.Sleep, KillOtherServiceProcesses, ResetWfp, AppendCliLog);
+    }
+
+    internal static int UninstallServiceCore(
+        Func<string, (int ExitCode, string StdOut, string StdErr)> runSc,
+        Action<int> sleepMs,
+        Action? killServiceProcess = null,
+        Func<int>? resetWfp = null,
+        Action<string>? log = null)
+    {
+        log?.Invoke($"Desinstalando servicio '{ServiceName}'...");
         Console.WriteLine($"Desinstalando servicio '{ServiceName}'...");
-        RunSc($"stop {ServiceName}");
-        WaitForServiceStopped(TimeSpan.FromSeconds(15));
-        int rc = RunSc($"delete {ServiceName}");
-        AppendCliLog($"sc delete {ServiceName} -> {rc}");
+
+        // Deshabilitar auto-recuperación ANTES de detener/matar/borrar para evitar que SCM lo reinicie.
+        var failReset = runSc($"failure {ServiceName} reset= 0 actions= \"\"");
+        if (failReset.ExitCode == 1060)
+        {
+            log?.Invoke($"Servicio '{ServiceName}' no existe en SCM (1060); ejecutando limpieza de red.");
+            resetWfp?.Invoke();
+            return 0;
+        }
+        _ = runSc($"failureflag {ServiceName} 0");
+
+        int stopRc = StopServiceCore(runSc, sleepMs, log);
+        if (stopRc != 0)
+        {
+            var q = runSc($"query {ServiceName}");
+            if (q.ExitCode != 1060 && !q.StdOut.Contains("STOPPED", StringComparison.OrdinalIgnoreCase))
+            {
+                log?.Invoke($"ADVERTENCIA: '{ServiceName}' no se detuvo tras 35 s (rc={stopRc}); terminando proceso restante.");
+                try { killServiceProcess?.Invoke(); } catch { }
+                sleepMs(500);
+            }
+        }
+
+        var delRes = runSc($"delete {ServiceName}");
+        log?.Invoke($"sc delete {ServiceName} -> {delRes.ExitCode}");
+
         // Limpieza de artefactos de red por si la parada no alcanzó a revertirlos.
-        ResetWfp();
-        return rc;
+        resetWfp?.Invoke();
+
+        // 1060 = ERROR_SERVICE_DOES_NOT_EXIST
+        return (delRes.ExitCode == 0 || delRes.ExitCode == 1060) ? 0 : delRes.ExitCode;
+    }
+
+    private static void KillOtherServiceProcesses()
+    {
+        try
+        {
+            string procName = Path.GetFileNameWithoutExtension(Environment.ProcessPath) ?? "LockSuite.Service";
+            int selfPid = Environment.ProcessId;
+            foreach (var proc in Process.GetProcessesByName(procName))
+            {
+                using (proc)
+                {
+                    if (proc.Id == selfPid) continue;
+                    try { proc.Kill(entireProcessTree: true); } catch { }
+                }
+            }
+        }
+        catch { /* best-effort */ }
     }
 
     private static int StartServiceCommand()
     {
-        return StartServiceCore(RunScDetailed, System.Threading.Thread.Sleep, AppendCliLog);
+        return StartServiceCore(RunScDetailed, Thread.Sleep, AppendCliLog);
     }
 
     internal static int StartServiceCore(
@@ -439,8 +543,8 @@ public static class Program
             return startRes.ExitCode;
         }
 
-        // Esperar brevemente a que salga de START_PENDING para detectar caídas inmediatas al arrancar.
-        for (int i = 0; i < 20; i++)
+        // Esperar hasta 25 s (50 * 500 ms) a que salga de START_PENDING y confirme RUNNING.
+        for (int i = 0; i < 50; i++)
         {
             var q = runSc($"query {ServiceName}");
             if (q.ExitCode != 0)
@@ -462,60 +566,66 @@ public static class Program
             sleepMs(500);
         }
 
-        log?.Invoke($"ADVERTENCIA: '{ServiceName}' sigue en START_PENDING tras 10 s.");
-        return 0;
+        string timeoutMsg = $"ERROR: '{ServiceName}' siguió en START_PENDING y no alcanzó RUNNING tras 25 s.";
+        log?.Invoke(timeoutMsg);
+        Console.Error.WriteLine(timeoutMsg);
+        return 1;
     }
 
     private static int StopServiceCommand()
     {
-        AppendCliLog($"Deteniendo servicio '{ServiceName}'...");
+        return StopServiceCore(RunScDetailed, Thread.Sleep, AppendCliLog);
+    }
+
+    internal static int StopServiceCore(
+        Func<string, (int ExitCode, string StdOut, string StdErr)> runSc,
+        Action<int> sleepMs,
+        Action<string>? log = null)
+    {
+        log?.Invoke($"Deteniendo servicio '{ServiceName}'...");
         Console.WriteLine($"Deteniendo servicio '{ServiceName}'...");
-        int rc = RunSc($"stop {ServiceName}");
-        WaitForServiceStopped(TimeSpan.FromSeconds(15));
-        AppendCliLog($"StopServiceCommand finalizó (rc={rc}).");
-        return rc;
-    }
 
-    private static void WaitForServiceStopped(TimeSpan timeout)
-    {
-        var deadline = DateTime.UtcNow + timeout;
-        while (DateTime.UtcNow < deadline)
+        var stopRes = runSc($"stop {ServiceName}");
+        // 1060 = ERROR_SERVICE_DOES_NOT_EXIST, 1062 = ERROR_SERVICE_NOT_ACTIVE (ya estaba detenido)
+        if (stopRes.ExitCode == 1060 || stopRes.ExitCode == 1062)
         {
-            if (IsServiceStoppedOrMissing()) return;
-            System.Threading.Thread.Sleep(400);
+            log?.Invoke($"StopServiceCore: servicio ya detenido o inexistente (rc={stopRes.ExitCode}).");
+            return 0;
         }
-    }
-
-    private static bool IsServiceStoppedOrMissing()
-    {
-        try
+        if (stopRes.ExitCode != 0)
         {
-            var psi = new ProcessStartInfo
+            string msg = $"sc.exe stop falló con código {stopRes.ExitCode}. {stopRes.StdOut} {stopRes.StdErr}".Trim();
+            log?.Invoke("ERROR: " + msg);
+            Console.Error.WriteLine(msg);
+            return stopRes.ExitCode;
+        }
+
+        // Esperar hasta 35 s (70 * 500 ms) a que el servicio termine de limpiar WFP/NRPT y pase a STOPPED.
+        for (int i = 0; i < 70; i++)
+        {
+            var q = runSc($"query {ServiceName}");
+            if (q.ExitCode == 1060)
             {
-                FileName = ResolveScPath(),
-                Arguments = $"query {ServiceName}",
-                UseShellExecute = false,
-                RedirectStandardOutput = true,
-                RedirectStandardError = true,
-                CreateNoWindow = true
-            };
-            using var proc = Process.Start(psi);
-            if (proc == null) return true;
-            var outTask = proc.StandardOutput.ReadToEndAsync();
-            var errTask = proc.StandardError.ReadToEndAsync();
-            if (!proc.WaitForExit(3000)) { try { proc.Kill(true); } catch { } return false; }
-            string output = outTask.GetAwaiter().GetResult();
-            _ = errTask.GetAwaiter().GetResult();
-            if (proc.ExitCode == 1060) return true; // El servicio especificado no existe
-            return output.Contains("STOPPED", StringComparison.OrdinalIgnoreCase);
+                log?.Invoke($"Servicio '{ServiceName}' ya no existe en SCM (1060).");
+                return 0;
+            }
+            if (q.ExitCode != 0)
+            {
+                log?.Invoke($"ERROR: sc.exe query durante stop devolvió {q.ExitCode}");
+                return q.ExitCode;
+            }
+            if (q.StdOut.Contains("STOPPED", StringComparison.OrdinalIgnoreCase))
+            {
+                log?.Invoke($"Servicio '{ServiceName}' detenido correctamente (STOPPED).");
+                return 0;
+            }
+            sleepMs(500);
         }
-        catch
-        {
-            return false;
-        }
-    }
 
-    private static int RunSc(string arguments) => RunScDetailed(arguments).ExitCode;
+        log?.Invoke($"ERROR: tiempo de espera agotado (35 s) esperando a que '{ServiceName}' pase a STOPPED.");
+        Console.Error.WriteLine($"Tiempo de espera agotado deteniendo '{ServiceName}'.");
+        return 1;
+    }
 
     private static (int ExitCode, string StdOut, string StdErr) RunScDetailed(string arguments)
     {
@@ -573,25 +683,60 @@ public static class Program
     }
 
     private static void AppendCliLog(string message)
+        => AppendCliLogToDirectory(message, logsDirOverride: null);
+
+    internal static void AppendCliLogToDirectory(string message, string? logsDirOverride)
     {
+        Mutex? mutex = null;
+        bool acquired = false;
         try
         {
-            string programData = Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData);
-            if (string.IsNullOrWhiteSpace(programData)) return;
-            string logsDir = Path.Combine(programData, "LockSuite", "logs");
+            string logsDir;
+            if (!string.IsNullOrWhiteSpace(logsDirOverride))
+            {
+                logsDir = logsDirOverride;
+            }
+            else
+            {
+                string programData = Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData);
+                if (string.IsNullOrWhiteSpace(programData)) return;
+                logsDir = Path.Combine(programData, "LockSuite", "logs");
+            }
+
             Directory.CreateDirectory(logsDir);
             string logPath = Path.Combine(logsDir, "cli.log");
+
+            mutex = new Mutex(false, @"Local\LockSuiteCliLogMutex");
+            try
+            {
+                acquired = mutex.WaitOne(1000);
+            }
+            catch (AbandonedMutexException)
+            {
+                acquired = true;
+            }
+
             if (File.Exists(logPath) && new FileInfo(logPath).Length > 512 * 1024)
             {
                 string backupPath = logPath + ".bak";
                 File.Move(logPath, backupPath, overwrite: true);
             }
             string line = $"{DateTimeOffset.Now:yyyy-MM-dd HH:mm:ss zzz} [v{Version}] {message}{Environment.NewLine}";
-            File.AppendAllText(logPath, line);
+            using var fs = new FileStream(logPath, FileMode.Append, FileAccess.Write, FileShare.ReadWrite);
+            using var writer = new StreamWriter(fs);
+            writer.Write(line);
         }
         catch
         {
             // Best-effort: nunca falla un comando CLI si no puede escribir logs (p. ej. sin elevación).
+        }
+        finally
+        {
+            if (acquired && mutex != null)
+            {
+                try { mutex.ReleaseMutex(); } catch { }
+            }
+            mutex?.Dispose();
         }
     }
 

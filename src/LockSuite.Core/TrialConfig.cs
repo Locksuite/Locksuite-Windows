@@ -62,8 +62,7 @@ public sealed class TrialConfig
     public int RemainingSeconds(DateTimeOffset now)
     {
         if (!Enabled) return 0;
-        var secs = (EndUtc - now).TotalSeconds;
-        if (secs < 0) secs = 0;
+        var secs = Math.Clamp((EndUtc - now).TotalSeconds, 0, int.MaxValue);
         return (int)Math.Round(secs);
     }
 

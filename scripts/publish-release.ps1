@@ -26,6 +26,50 @@ if ($Version -notmatch '^\d+\.\d+\.\d+$') {
 $repoRoot = Split-Path -Parent $PSScriptRoot
 Set-Location $repoRoot
 
+$utf8NoBom = New-Object System.Text.UTF8Encoding($false)
+
+function Update-FilePattern {
+    param(
+        [string]$FilePath,
+        [string]$Pattern,
+        [string]$Replacement,
+        [string]$Label
+    )
+    $content = [System.IO.File]::ReadAllText($FilePath, $utf8NoBom)
+    if ($content -notmatch $Pattern) {
+        throw "No se encontro el patron esperado ($Label) en $FilePath"
+    }
+    $updated = [System.Text.RegularExpressions.Regex]::Replace($content, $Pattern, $Replacement)
+    [System.IO.File]::WriteAllText($FilePath, $updated, $utf8NoBom)
+}
+
+# Verificar arbol limpio y evitar duplicacion de tag/release
+$gitStatus = git status --porcelain
+if ($LASTEXITCODE -ne 0) {
+    Write-Error "No se pudo consultar git status."
+    exit 1
+}
+if (-not [string]::IsNullOrWhiteSpace($gitStatus)) {
+    Write-Error "El repositorio tiene cambios sin commitear. Commitea o guarda tus cambios antes de publicar un release."
+    exit 1
+}
+
+$remoteTag = git ls-remote --tags origin "refs/tags/v$Version"
+if ($LASTEXITCODE -ne 0) {
+    Write-Error "No se pudo verificar tags remotos en origin."
+    exit 1
+}
+if (-not [string]::IsNullOrWhiteSpace($remoteTag)) {
+    Write-Error "El tag remoto v$Version ya existe en origin."
+    exit 1
+}
+
+& gh release view "v$Version" --repo "Locksuite/Locksuite-Windows" *> $null
+if ($LASTEXITCODE -eq 0) {
+    Write-Error "El release v$Version ya existe en GitHub."
+    exit 1
+}
+
 # Resolver comando dotnet
 $dotnetCmd = "dotnet"
 $dotnetDefault = "$env:USERPROFILE\.dotnet\dotnet.exe"
@@ -33,9 +77,22 @@ if (Test-Path $dotnetDefault) {
     $dotnetCmd = $dotnetDefault
 }
 
-# 2. Ejecutar tests unitarios
+# 2. Fijar la version en las fuentes (unica fuente de verdad para servicio, UI, props e instalador)
+Write-Host "[1/6] Fijando version en Directory.Build.props, Program.cs y LockSuiteSetup.iss..." -ForegroundColor Yellow
+$propsPath = "$repoRoot\Directory.Build.props"
+Update-FilePattern -FilePath $propsPath -Pattern '<Version>[^<]*</Version>' -Replacement "<Version>$Version</Version>" -Label "Version"
+Update-FilePattern -FilePath $propsPath -Pattern '<FileVersion>[^<]*</FileVersion>' -Replacement "<FileVersion>$Version.0</FileVersion>" -Label "FileVersion"
+Update-FilePattern -FilePath $propsPath -Pattern '<AssemblyVersion>[^<]*</AssemblyVersion>' -Replacement "<AssemblyVersion>$Version.0</AssemblyVersion>" -Label "AssemblyVersion"
+
+$issPath = "$repoRoot\installer\LockSuiteSetup.iss"
+Update-FilePattern -FilePath $issPath -Pattern '#define MyAppVersion ".*"' -Replacement "#define MyAppVersion ""$Version""" -Label "MyAppVersion"
+
+$progPath = "$repoRoot\src\LockSuite.Service\Program.cs"
+Update-FilePattern -FilePath $progPath -Pattern 'public const string Version = ".*";' -Replacement "public const string Version = ""$Version"";" -Label "Program.Version"
+
+# 3. Ejecutar tests unitarios DESPUES de actualizar versiones
 if (-not $SkipTests) {
-    Write-Host "[1/6] Ejecutando suite completa de tests..." -ForegroundColor Yellow
+    Write-Host "[2/6] Ejecutando suite completa de tests..." -ForegroundColor Yellow
     & "$dotnetCmd" test -c Release
     if ($LASTEXITCODE -ne 0) {
         Write-Error "Fallaron los tests. Abortando publicacion."
@@ -43,19 +100,16 @@ if (-not $SkipTests) {
     }
     Write-Host "  -> Tests pasaron al 100%." -ForegroundColor Green
 } else {
-    Write-Host "[1/6] Tests omitidos por parametro -SkipTests." -ForegroundColor DarkYellow
+    Write-Host "[2/6] Tests omitidos por parametro -SkipTests." -ForegroundColor DarkYellow
 }
 
-# 3. Fijar la version en las fuentes (unica fuente de verdad para ambos caminos de release)
-Write-Host "[2/6] Fijando version en Program.cs y LockSuiteSetup.iss..." -ForegroundColor Yellow
-$issPath = "$repoRoot\installer\LockSuiteSetup.iss"
-(Get-Content $issPath) -replace '#define MyAppVersion ".*"', "#define MyAppVersion ""$Version""" | Set-Content $issPath
+# 4. Limpiar carpetas de salida previas y compilar publicacion autocontenida
+Write-Host "[3/6] Limpiando salidas previas y compilando publicacion autocontenida (win-x64)..." -ForegroundColor Yellow
+$publishDir = "$repoRoot\installer\publish"
+$binInstallerDir = "$repoRoot\bin\installer"
+if (Test-Path $publishDir) { Remove-Item -Recurse -Force $publishDir }
+if (Test-Path $binInstallerDir) { Remove-Item -Recurse -Force $binInstallerDir }
 
-$progPath = "$repoRoot\src\LockSuite.Service\Program.cs"
-(Get-Content $progPath) -replace 'public const string Version = ".*";', "public const string Version = ""$Version"";" | Set-Content $progPath
-
-# 4. Publicacion autocontenida
-Write-Host "[3/6] Compilando publicacion autocontenida (win-x64)..." -ForegroundColor Yellow
 & "$dotnetCmd" publish src/LockSuite.Service -c Release -r win-x64 --self-contained true -o installer/publish/service
 if ($LASTEXITCODE -ne 0) { exit 1 }
 
@@ -96,19 +150,42 @@ Write-Host "[5/6] Generando SHA256SUMS.txt..." -ForegroundColor Yellow
 $sha = (Get-FileHash $installerPath -Algorithm SHA256).Hash.ToLower()
 $sumsPath = "$repoRoot\bin\installer\SHA256SUMS.txt"
 # Formato clasico: "<hash>  <nombre>" (dos espacios), sin BOM.
-"$sha  LockSuiteSetup-$Version.exe" | Set-Content -Encoding ascii $sumsPath
+[System.IO.File]::WriteAllText($sumsPath, "$sha  LockSuiteSetup-$Version.exe`n", $utf8NoBom)
 Write-Host "  -> SHA256: $sha" -ForegroundColor Green
 
-# 7. Git commit y push
+# 7. Git commit y push (solo archivos de version)
 Write-Host "[6/6] Commit, push y Release en GitHub..." -ForegroundColor Yellow
-git add -A
-git commit -m "release: v$Version - $Notes"
-git push origin main
+git add -- "Directory.Build.props" "src/LockSuite.Service/Program.cs" "installer/LockSuiteSetup.iss"
 if ($LASTEXITCODE -ne 0) { exit 1 }
 
-# 8. Crear GitHub Release con el instalador y el SHA256SUMS adjuntos
-& gh release create "v$Version" "$installerPath" "$sumsPath" --repo "Locksuite/Locksuite-Windows" --title "LockSuite Windows v$Version" --notes "$Notes"
-if ($LASTEXITCODE -ne 0) { exit 1 }
+git diff --cached --quiet
+if ($LASTEXITCODE -ne 0) {
+    git commit -m "release: v$Version - $Notes"
+    if ($LASTEXITCODE -ne 0) {
+        Write-Error "Fallo git commit."
+        exit 1
+    }
+}
+
+git push origin main
+if ($LASTEXITCODE -ne 0) {
+    Write-Error "Fallo git push origin main."
+    exit 1
+}
+
+# 8. Crear GitHub Release como borrador con ambos assets y luego publicar, para que el tag v*
+#    solo se dispare cuando ambos binarios + SHA256SUMS.txt ya estan subidos (evita carrera con Actions).
+& gh release create "v$Version" "$installerPath" "$sumsPath" --repo "Locksuite/Locksuite-Windows" --title "LockSuite Windows v$Version" --notes "$Notes" --target main --draft
+if ($LASTEXITCODE -ne 0) {
+    Write-Error "Fallo al crear el borrador del release en GitHub."
+    exit 1
+}
+
+& gh release edit "v$Version" --repo "Locksuite/Locksuite-Windows" --draft=false
+if ($LASTEXITCODE -ne 0) {
+    Write-Error "Fallo al publicar el release en GitHub."
+    exit 1
+}
 
 Write-Host "==========================================================" -ForegroundColor Green
 Write-Host "  Publicacion completada exitosamente!" -ForegroundColor Green

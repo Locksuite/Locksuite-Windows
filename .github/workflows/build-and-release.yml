@@ -26,14 +26,18 @@ jobs:
         with:
           dotnet-version: '8.0.x'
 
-      - name: Extraer Version
+      - name: Extraer y Validar Version
         id: get_version
         shell: pwsh
         run: |
           if ("${{ github.event_name }}" -eq "workflow_dispatch") {
-            $ver = "${{ github.event.inputs.version }}"
+            $ver = "${{ github.event.inputs.version }}".Trim()
           } else {
-            $ver = "${{ github.ref_name }}".TrimStart("v")
+            $ver = "${{ github.ref_name }}".TrimStart("v", "V").Trim()
+          }
+          if ($ver -notmatch '^\d+\.\d+\.\d+$') {
+            Write-Error "El formato de version debe ser semver numerico (ej: 0.6.8). Recibido: '$ver'"
+            exit 1
           }
           Write-Output "VERSION=$ver" >> $env:GITHUB_OUTPUT
 
@@ -41,36 +45,89 @@ jobs:
         shell: pwsh
         run: |
           $ver = "${{ steps.get_version.outputs.VERSION }}"
-          (Get-Content src/LockSuite.Service/Program.cs) -replace 'public const string Version = ".*";', "public const string Version = ""$ver"";" | Set-Content src/LockSuite.Service/Program.cs
-          (Get-Content installer/LockSuiteSetup.iss) -replace '#define MyAppVersion ".*"', "#define MyAppVersion ""$ver""" | Set-Content installer/LockSuiteSetup.iss
-
-      - name: Instalar Inno Setup
-        run: choco install innosetup --no-progress
+          $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
+          function Update-FilePattern {
+            param([string]$FilePath, [string]$Pattern, [string]$Replacement, [string]$Label)
+            $content = [System.IO.File]::ReadAllText($FilePath, $utf8NoBom)
+            if ($content -notmatch $Pattern) {
+              throw "No se encontro el patron esperado ($Label) en $FilePath"
+            }
+            $updated = [System.Text.RegularExpressions.Regex]::Replace($content, $Pattern, $Replacement)
+            [System.IO.File]::WriteAllText($FilePath, $updated, $utf8NoBom)
+          }
+          Update-FilePattern -FilePath "Directory.Build.props" -Pattern '<Version>[^<]*</Version>' -Replacement "<Version>$ver</Version>" -Label "Version"
+          Update-FilePattern -FilePath "Directory.Build.props" -Pattern '<FileVersion>[^<]*</FileVersion>' -Replacement "<FileVersion>$ver.0</FileVersion>" -Label "FileVersion"
+          Update-FilePattern -FilePath "Directory.Build.props" -Pattern '<AssemblyVersion>[^<]*</AssemblyVersion>' -Replacement "<AssemblyVersion>$ver.0</AssemblyVersion>" -Label "AssemblyVersion"
+          Update-FilePattern -FilePath "src/LockSuite.Service/Program.cs" -Pattern 'public const string Version = ".*";' -Replacement "public const string Version = ""$ver"";" -Label "Program.Version"
+          Update-FilePattern -FilePath "installer/LockSuiteSetup.iss" -Pattern '#define MyAppVersion ".*"' -Replacement "#define MyAppVersion ""$ver""" -Label "MyAppVersion"
 
       - name: Ejecutar Tests Unitarios
         run: dotnet test -c Release --verbosity normal
 
+      - name: Verificar si el Release ya tiene instalador y SHA256SUMS publicados
+        id: check_release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          $ver = "${{ steps.get_version.outputs.VERSION }}"
+          $expectedExe = "LockSuiteSetup-$ver.exe"
+          $already = "false"
+          try {
+            $json = & gh release view "v$ver" --repo "${{ github.repository }}" --json "isDraft,assets" 2>$null
+            if ($LASTEXITCODE -eq 0 -and -not [string]::IsNullOrWhiteSpace($json)) {
+              $rel = $json | ConvertFrom-Json
+              if (-not $rel.isDraft) {
+                $names = @($rel.assets | ForEach-Object { $_.name })
+                if (($names -contains $expectedExe) -and ($names -contains "SHA256SUMS.txt")) {
+                  $already = "true"
+                  Write-Host "El release v$ver ya cuenta con $expectedExe y SHA256SUMS.txt (publicados por publish-release.ps1). Se omite re-empaquetado para preservar SHA-256."
+                }
+              }
+            }
+          } catch {
+            Write-Host "No se detecto release previo existente para v$ver."
+          }
+          Write-Output "ALREADY_PUBLISHED=$already" >> $env:GITHUB_OUTPUT
+
+      - name: Instalar Inno Setup
+        if: steps.check_release.outputs.ALREADY_PUBLISHED != 'true'
+        run: choco install innosetup --no-progress
+
+      - name: Limpiar salidas previas de publicacion e instalador
+        if: steps.check_release.outputs.ALREADY_PUBLISHED != 'true'
+        shell: pwsh
+        run: |
+          if (Test-Path "installer/publish") { Remove-Item -Recurse -Force "installer/publish" }
+          if (Test-Path "bin/installer") { Remove-Item -Recurse -Force "bin/installer" }
+
       - name: Compilar Service (win-x64 self-contained)
+        if: steps.check_release.outputs.ALREADY_PUBLISHED != 'true'
         run: dotnet publish src/LockSuite.Service -c Release -r win-x64 --self-contained true -o installer/publish/service
 
       - name: Compilar UI (win-x64 self-contained)
+        if: steps.check_release.outputs.ALREADY_PUBLISHED != 'true'
         run: dotnet publish src/LockSuite.UI -c Release -r win-x64 --self-contained true -o installer/publish/ui
 
       - name: Compilar Instalador con ISCC
+        if: steps.check_release.outputs.ALREADY_PUBLISHED != 'true'
         shell: pwsh
         run: |
           $ver = "${{ steps.get_version.outputs.VERSION }}"
           & "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" "/DMyAppVersion=$ver" installer/LockSuiteSetup.iss
 
       - name: Generar SHA256SUMS.txt
+        if: steps.check_release.outputs.ALREADY_PUBLISHED != 'true'
         shell: pwsh
         run: |
           $ver = "${{ steps.get_version.outputs.VERSION }}"
           $f = "bin/installer/LockSuiteSetup-$ver.exe"
           $h = (Get-FileHash $f -Algorithm SHA256).Hash.ToLower()
-          "$h  LockSuiteSetup-$ver.exe" | Set-Content -Encoding ascii bin/installer/SHA256SUMS.txt
+          $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
+          [System.IO.File]::WriteAllText("bin/installer/SHA256SUMS.txt", "$h  LockSuiteSetup-$ver.exe`n", $utf8NoBom)
 
       - name: Publicar Release en GitHub
+        if: steps.check_release.outputs.ALREADY_PUBLISHED != 'true'
         uses: softprops/action-gh-release@v2
         with:
           tag_name: v${{ steps.get_version.outputs.VERSION }}

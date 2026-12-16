@@ -241,4 +241,122 @@ public class DnsPacketTests
     {
         Assert.Equal(expected, DnsResolver.ShouldUseDirectIp(domain));
     }
+
+    [Theory]
+    [InlineData(new byte[] { 0x40, 0x61 })]             // etiqueta inválida 0x40
+    [InlineData(new byte[] { 0x80, 0x61 })]             // etiqueta inválida 0x80
+    [InlineData(new byte[] { 0xC0 })]                   // puntero truncado
+    [InlineData(new byte[] { 0xC0, 0xFF })]             // puntero fuera de rango
+    [InlineData(new byte[] { 0xC0, 0x1D, 0x00 })]       // loop de puntero apuntando a offset 29 (el mismo answer)
+    public void Parse_CorruptDomainNameInAnswersWithHighAnCount_ReturnsNullImmediately(byte[] corruptName)
+    {
+        // Header + Question "example.com" (offset 12..29), ANCOUNT = 1000
+        byte[] query = DnsPacket.BuildStandardQuery("example.com", DnsPacket.TypeA, 0x1234);
+        byte[] malformed = new byte[query.Length + corruptName.Length + 14];
+        Buffer.BlockCopy(query, 0, malformed, 0, query.Length);
+        malformed[2] = 0x81; // QR=1
+        malformed[3] = 0x80;
+        malformed[6] = 0x03; malformed[7] = 0xE8; // ANCOUNT = 1000
+        Buffer.BlockCopy(corruptName, 0, malformed, query.Length, corruptName.Length);
+
+        var parsed = DnsPacket.Parse(malformed, malformed.Length);
+        Assert.Null(parsed);
+    }
+
+    [Fact]
+    public void Parse_CorruptCNameTargetInAnswer_ReturnsNull()
+    {
+        byte[] query = DnsPacket.BuildStandardQuery("example.com", DnsPacket.TypeA, 0x5678);
+        int qLen = query.Length;
+        // Answer with CNAME pointing to invalid 0x40 label
+        byte[] tail = new byte[]
+        {
+            0xC0, 0x0C,             // Name -> offset 12
+            0x00, 0x05,             // TYPE = CNAME
+            0x00, 0x01,             // CLASS = IN
+            0x00, 0x00, 0x00, 0x3C, // TTL = 60
+            0x00, 0x03,             // RDLENGTH = 3
+            0x40, 0x61, 0x00        // CNAME target corrupto (etiqueta 0x40)
+        };
+        byte[] packet = new byte[qLen + tail.Length];
+        Buffer.BlockCopy(query, 0, packet, 0, qLen);
+        packet[2] = 0x81;
+        packet[3] = 0x80;
+        packet[6] = 0x00; packet[7] = 0x01; // ANCOUNT = 1
+        Buffer.BlockCopy(tail, 0, packet, qLen, tail.Length);
+
+        Assert.Null(DnsPacket.Parse(packet, packet.Length));
+    }
+
+    [Fact]
+    public void BuildSyntheticAResponse_FiltersPrivateAndIpv6AndKeepsPublicIps()
+    {
+        byte[] query = DnsPacket.BuildStandardQuery("example.com", DnsPacket.TypeA, 0x9999);
+        var ips = new (IPAddress Ip, uint Ttl)[]
+        {
+            (IPAddress.Parse("192.168.1.50"), 120),
+            (IPAddress.Loopback, 120),
+            (IPAddress.Parse("2606:4700:4700::1111"), 120),
+            (IPAddress.Parse("93.184.216.34"), 180),
+            (IPAddress.Parse("1.1.1.1"), 240)
+        };
+
+        byte[] clean = DnsPacket.BuildSyntheticAResponse(query, query.Length, ips);
+        Assert.NotEmpty(clean);
+
+        var parsed = DnsPacket.Parse(clean, clean.Length);
+        Assert.NotNull(parsed);
+        Assert.Equal(2, parsed!.Answers.Count);
+        Assert.Equal(IPAddress.Parse("93.184.216.34"), parsed.Answers[0].IpAddress);
+        Assert.Equal(180u, parsed.Answers[0].Ttl);
+        Assert.Equal(IPAddress.Parse("1.1.1.1"), parsed.Answers[1].IpAddress);
+        Assert.Equal(240u, parsed.Answers[1].Ttl);
+
+        // Si solo hay privadas/loopback, devuelve vacío
+        byte[] empty = DnsPacket.BuildSyntheticAResponse(query, query.Length, new[]
+        {
+            (IPAddress.Parse("10.0.0.1"), 60u),
+            (IPAddress.Loopback, 60u)
+        });
+        Assert.Empty(empty);
+    }
+
+    [Fact]
+    public void TruncateForUdpIfNeeded_Respects512BytesWithoutEdnsAndEdns0BufferSize()
+    {
+        byte[] queryNoEdns = DnsPacket.BuildStandardQuery("example.com", DnsPacket.TypeA, 0x3344);
+        var manyIps = new (IPAddress Ip, uint Ttl)[32];
+        for (int i = 0; i < manyIps.Length; i++)
+        {
+            manyIps[i] = (new IPAddress(new byte[] { 93, 184, 216, (byte)(i + 1) }), 180u);
+        }
+
+        byte[] largeResp = DnsPacket.BuildSyntheticAResponse(queryNoEdns, queryNoEdns.Length, manyIps);
+        Assert.True(largeResp.Length > 512);
+
+        // Sin EDNS0: se trunca a <= 512B, TC=1, ANCOUNT=0
+        byte[] truncated = DnsPacket.TruncateForUdpIfNeeded(queryNoEdns, queryNoEdns.Length, largeResp);
+        Assert.True(truncated.Length <= 512);
+        Assert.NotEqual(0, truncated[2] & 0x02);
+        Assert.Equal(0, (truncated[6] << 8) | truncated[7]);
+
+        // Con EDNS0 (OPT RR en Additional con payload size = 1232): no trunca
+        byte[] ednsOpt = new byte[]
+        {
+            0x00,       // NAME = "."
+            0x00, 0x29, // TYPE = OPT (41)
+            0x04, 0xD0, // CLASS = 1232 bytes
+            0x00, 0x00, 0x00, 0x00, // extended RCODE + flags
+            0x00, 0x00  // RDLENGTH = 0
+        };
+        byte[] queryWithEdns = new byte[queryNoEdns.Length + ednsOpt.Length];
+        Buffer.BlockCopy(queryNoEdns, 0, queryWithEdns, 0, queryNoEdns.Length);
+        queryWithEdns[10] = 0x00; queryWithEdns[11] = 0x01; // ARCOUNT = 1
+        Buffer.BlockCopy(ednsOpt, 0, queryWithEdns, queryNoEdns.Length, ednsOpt.Length);
+
+        byte[] untruncated = DnsPacket.TruncateForUdpIfNeeded(queryWithEdns, queryWithEdns.Length, largeResp);
+        Assert.Equal(largeResp.Length, untruncated.Length);
+        Assert.Equal(0, untruncated[2] & 0x02);
+        Assert.Equal(32, (untruncated[6] << 8) | untruncated[7]);
+    }
 }

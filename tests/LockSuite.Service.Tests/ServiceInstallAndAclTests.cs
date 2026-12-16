@@ -193,4 +193,145 @@ public class ServiceInstallAndAclTests : IDisposable
         int rc = Program.StartServiceCore(_ => (1060, "", "No existe"), _ => { });
         Assert.Equal(1060, rc);
     }
+
+    [Fact]
+    public void StartServiceCore_StartPendingTimeout50Attempts_ReturnsNonZero()
+    {
+        int queries = 0;
+        int rc = Program.StartServiceCore(args =>
+        {
+            if (args.StartsWith("start ", StringComparison.Ordinal)) return (0, "", "");
+            queries++;
+            return (0, "ESTADO : 2 START_PENDING", "");
+        }, _ => { });
+
+        Assert.Equal(50, queries);
+        Assert.NotEqual(0, rc);
+    }
+
+    [Fact]
+    public void InstallServiceCore_MarkedForDelete1072_RetriesAndFailsCleanlyWithoutConfig()
+    {
+        var calls = new List<string>();
+        int rc = Program.InstallServiceCore(@"C:\Program Files\LockSuite\service\LockSuite.Service.exe", args =>
+        {
+            calls.Add(args);
+            return (1072, "", "Marcado para eliminación.");
+        }, sleepMs: _ => { });
+
+        Assert.Equal(1072, rc);
+        Assert.Equal(6, calls.Count); // 1 inicial + 5 reintentos
+        Assert.DoesNotContain(calls, c => c.StartsWith("config ", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void InstallServiceCore_MarkedForDelete1072_SucceedsWhenSubsequentRetryPasses()
+    {
+        int createAttempts = 0;
+        int rc = Program.InstallServiceCore(@"C:\Program Files\LockSuite\service\LockSuite.Service.exe", args =>
+        {
+            if (args.StartsWith("create ", StringComparison.Ordinal))
+            {
+                createAttempts++;
+                return createAttempts < 3 ? (1072, "", "") : (0, "OK", "");
+            }
+            return (0, "OK", "");
+        }, sleepMs: _ => { });
+
+        Assert.Equal(0, rc);
+        Assert.Equal(3, createAttempts);
+    }
+
+    [Fact]
+    public void StopServiceCore_Handles1060And1062_AndWaitsAcrossStopPending()
+    {
+        Assert.Equal(0, Program.StopServiceCore(_ => (1060, "", ""), _ => { }));
+        Assert.Equal(0, Program.StopServiceCore(_ => (1062, "", ""), _ => { }));
+
+        int qCount = 0;
+        int rcStopped = Program.StopServiceCore(args =>
+        {
+            if (args.StartsWith("stop ", StringComparison.Ordinal)) return (0, "", "");
+            qCount++;
+            return qCount < 3 ? (0, "ESTADO : 3 STOP_PENDING", "") : (0, "ESTADO : 1 STOPPED", "");
+        }, _ => { });
+        Assert.Equal(0, rcStopped);
+        Assert.Equal(3, qCount);
+
+        int timeoutQueries = 0;
+        int rcTimeout = Program.StopServiceCore(args =>
+        {
+            if (args.StartsWith("stop ", StringComparison.Ordinal)) return (0, "", "");
+            timeoutQueries++;
+            return (0, "ESTADO : 3 STOP_PENDING", "");
+        }, _ => { });
+        Assert.NotEqual(0, rcTimeout);
+        Assert.Equal(70, timeoutQueries); // 70 * 500ms = 35s
+    }
+
+    [Fact]
+    public void UninstallServiceCore_DisablesFailureRecoveryBeforeDelete_KillsOnTimeout_AndResetsWfp()
+    {
+        var calls = new List<string>();
+        bool killed = false;
+        bool wfpReset = false;
+
+        int rc = Program.UninstallServiceCore(
+            args =>
+            {
+                calls.Add(args);
+                if (args.StartsWith("stop ", StringComparison.Ordinal)) return (0, "", "");
+                if (args.StartsWith("query ", StringComparison.Ordinal)) return (0, "ESTADO : 4 RUNNING", "");
+                return (0, "", "");
+            },
+            _ => { },
+            killServiceProcess: () => killed = true,
+            resetWfp: () => { wfpReset = true; return 0; });
+
+        Assert.Equal(0, rc);
+        Assert.True(killed);
+        Assert.True(wfpReset);
+
+        int failureIdx = calls.FindIndex(c => c.StartsWith("failure LockSuiteService reset= 0", StringComparison.Ordinal));
+        int flagIdx = calls.FindIndex(c => c.StartsWith("failureflag LockSuiteService 0", StringComparison.Ordinal));
+        int deleteIdx = calls.FindIndex(c => c.StartsWith("delete LockSuiteService", StringComparison.Ordinal));
+        Assert.True(failureIdx >= 0);
+        Assert.True(flagIdx > failureIdx);
+        Assert.True(deleteIdx > flagIdx);
+    }
+
+    [Fact]
+    public void DispatchMain_RejectsUnknownFlagsWithExitCode2()
+    {
+        bool hostStarted = false;
+        int rc1 = Program.DispatchMain(new[] { "--flag-desconocido" }, (_, _) => { hostStarted = true; return 0; });
+        int rc2 = Program.DispatchMain(new[] { "-x" }, (_, _) => { hostStarted = true; return 0; });
+        int rcHelp = Program.DispatchMain(new[] { "--help" }, (_, _) => { hostStarted = true; return 0; });
+
+        Assert.Equal(2, rc1);
+        Assert.Equal(2, rc2);
+        Assert.Equal(0, rcHelp);
+        Assert.False(hostStarted);
+    }
+
+    [Fact]
+    public void AppendCliLogToDirectory_RotatesOver512Kb_AndHandlesConcurrency()
+    {
+        string logsDir = Path.Combine(_tempDir, "clilog");
+        Directory.CreateDirectory(logsDir);
+        string logPath = Path.Combine(logsDir, "cli.log");
+
+        // Pre-cargar >512 KB para disparar rotación a cli.log.bak
+        File.WriteAllText(logPath, new string('X', 520 * 1024));
+
+        System.Threading.Tasks.Parallel.For(0, 12, i =>
+        {
+            Program.AppendCliLogToDirectory($"msg-{i}", logsDir);
+        });
+
+        Assert.True(File.Exists(logPath + ".bak"));
+        Assert.True(File.Exists(logPath));
+        string current = File.ReadAllText(logPath);
+        Assert.Contains("msg-", current);
+    }
 }

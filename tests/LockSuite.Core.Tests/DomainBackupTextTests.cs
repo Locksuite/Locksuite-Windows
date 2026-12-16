@@ -143,4 +143,224 @@ public class DomainBackupTextTests
         Assert.False(bad.Success);
         Assert.Equal(3, bad.InvalidPatterns.Count);
     }
+
+    [Fact]
+    public void ExportAndImport_PreservesCustomPackNamesWithHashPipeAndBackslash()
+    {
+        var cfg = Presets.DefaultConfig();
+        cfg.Packs.Add(new DomainPack
+        {
+            Name = @"Grupo #1 | Secundaria \ A",
+            Enabled = true,
+            BuiltIn = false,
+            Domains = { "escuela-especial.org" }
+        });
+        cfg.Packs.Add(new DomainPack
+        {
+            Name = "#InicioHash",
+            Enabled = false,
+            BuiltIn = false,
+            Domains = { "inactivo.org" }
+        });
+        cfg.Packs.Add(new DomainPack
+        {
+            Name = "Bloqueo #2 | Extra",
+            Enabled = true,
+            BuiltIn = false,
+            Blocks = true,
+            Domains = { "malo-especial.com" }
+        });
+
+        string exported = DomainBackupText.Export(cfg);
+        Assert.Contains(@"Grupo \#1 \| Secundaria \\ A | escuela-especial.org | ACTIVO", exported);
+        Assert.Contains(@"\#InicioHash | inactivo.org | INACTIVO", exported);
+        Assert.Contains(@"Bloqueo \#2 \| Extra | malo-especial.com | ACTIVO", exported);
+
+        var res = DomainBackupText.Import(exported);
+        Assert.True(res.Success, res.ErrorMessage);
+        var imported = res.Config!;
+
+        var p1 = imported.Packs.Single(p => !p.BuiltIn && !p.Blocks && p.Domains.Contains("escuela-especial.org"));
+        Assert.Equal(@"Grupo #1 | Secundaria \ A", p1.Name);
+        Assert.True(p1.Enabled);
+
+        var p2 = imported.Packs.Single(p => !p.BuiltIn && !p.Blocks && p.Domains.Contains("inactivo.org"));
+        Assert.Equal("#InicioHash", p2.Name);
+        Assert.False(p2.Enabled);
+
+        var p3 = imported.Packs.Single(p => !p.BuiltIn && p.Blocks && p.Domains.Contains("malo-especial.com"));
+        Assert.Equal("Bloqueo #2 | Extra", p3.Name);
+        Assert.True(p3.Enabled);
+    }
+
+    [Fact]
+    public void ImportStructured_BackwardCompatibleWithUnescapedHashAndPipes()
+    {
+        string legacyText = """
+            [PAQUETES_PERMITIDOS_ACTIVOS]
+            system | Esenciales del sistema
+
+            [DOMINIOS_PERMITIDOS_PERSONALIZADOS]
+            Grupo #1 | A | B | colegio.edu.ar | ACTIVO # comentario final
+            SinEstado #2 | otro.org
+            """;
+
+        var res = DomainBackupText.Import(legacyText);
+        Assert.True(res.Success, res.ErrorMessage);
+
+        var cfg = res.Config!;
+        var p1 = cfg.Packs.Single(p => !p.BuiltIn && p.Domains.Contains("colegio.edu.ar"));
+        Assert.Equal("Grupo #1 | A | B", p1.Name);
+        Assert.True(p1.Enabled);
+
+        var p2 = cfg.Packs.Single(p => !p.BuiltIn && p.Domains.Contains("otro.org"));
+        Assert.Equal("SinEstado #2", p2.Name);
+        Assert.True(p2.Enabled);
+    }
+
+    [Fact]
+    public void ImportStructured_IgnoresSummaryWhenRealStructuredSectionsExist_AndUsesSummaryOtherwise()
+    {
+        string withRealSections = """
+            [PAQUETES_PERMITIDOS_ACTIVOS]
+            system | Esenciales del sistema
+
+            [PAQUETES_PERMITIDOS_DESACTIVADOS]
+            gmail | Gmail
+
+            [DOMINIOS_PERMITIDOS_PERSONALIZADOS]
+            Personalizados | permitido-real.org | ACTIVO
+
+            [RESUMEN_TODOS_LOS_DOMINIOS_PERMITIDOS]
+            mail.google.com
+            no-debe-filtrarse.org
+            """;
+
+        var res1 = DomainBackupText.Import(withRealSections);
+        Assert.True(res1.Success, res1.ErrorMessage);
+        Assert.False(res1.Config!.IsAllowed("mail.google.com"));
+        Assert.False(res1.Config.IsAllowed("no-debe-filtrarse.org"));
+        Assert.True(res1.Config.IsAllowed("permitido-real.org"));
+
+        string summaryOnly = """
+            [RESUMEN_TODOS_LOS_DOMINIOS_PERMITIDOS]
+            solo-resumen.org
+            """;
+
+        var res2 = DomainBackupText.Import(summaryOnly);
+        Assert.True(res2.Success, res2.ErrorMessage);
+        Assert.True(res2.Config!.IsAllowed("solo-resumen.org"));
+    }
+
+    [Fact]
+    public void ImportStructured_ProhibitedCustomPackKeepsKosherOverlap_AndInactiveKosherExtrasStayInactive()
+    {
+        var cfg = Presets.DefaultConfig();
+        var kosher = cfg.Packs.Single(p => p.Id == Presets.IdKosherBlock);
+        kosher.Enabled = false;
+        kosher.Domains.Add("extra-inactivo.com");
+
+        cfg.Packs.Add(new DomainPack
+        {
+            Name = "BloqueoCustom",
+            Enabled = true,
+            BuiltIn = false,
+            Blocks = true,
+            Domains = { "www.google.com", "otro-malo.com" }
+        });
+
+        string exported = DomainBackupText.Export(cfg);
+        Assert.Contains("extra-inactivo.com | INACTIVO", exported);
+
+        var res = DomainBackupText.Import(exported);
+        Assert.True(res.Success, res.ErrorMessage);
+        var imported = res.Config!;
+
+        var importedKosher = imported.Packs.Single(p => p.Id == Presets.IdKosherBlock);
+        Assert.False(importedKosher.Enabled);
+        Assert.Contains("extra-inactivo.com", importedKosher.Domains);
+        Assert.False(imported.IsHardBlocked("extra-inactivo.com"));
+
+        var importedCustomBlock = imported.Packs.Single(p => !p.BuiltIn && p.Blocks && p.Name == "BloqueoCustom");
+        Assert.Contains("www.google.com", importedCustomBlock.Domains);
+        Assert.Contains("otro-malo.com", importedCustomBlock.Domains);
+        Assert.True(imported.IsHardBlocked("www.google.com"));
+        Assert.True(imported.IsHardBlocked("otro-malo.com"));
+    }
+
+    [Fact]
+    public void Import_DetectsStructuredWithInlineComments_AndFailsIfNothingValidApplied()
+    {
+        string commentedHeader = """
+            [PAQUETES_PERMITIDOS_ACTIVOS] # comentario en encabezado
+            system | Esenciales del sistema
+            """;
+        var ok = DomainBackupText.Import(commentedHeader);
+        Assert.True(ok.Success, ok.ErrorMessage);
+        Assert.True(ok.IsFullBackup);
+
+        string onlyCommentedHeader = """
+            # [PAQUETES_PERMITIDOS_ACTIVOS]
+            sitio-simple.org
+            """;
+        var simple = DomainBackupText.Import(onlyCommentedHeader);
+        Assert.True(simple.Success, simple.ErrorMessage);
+        Assert.False(simple.IsFullBackup);
+
+        string emptyStructured = """
+            [PAQUETES_PERMITIDOS_ACTIVOS]
+            paquete-que-no-existe | Falso
+
+            [DOMINIOS_PERMITIDOS_PERSONALIZADOS]
+            Personalizados | com | ACTIVO
+            Personalizados | 192.168.1.1 | ACTIVO
+            """;
+        var failed = DomainBackupText.Import(emptyStructured);
+        Assert.False(failed.Success);
+        Assert.True(failed.IsFullBackup);
+        Assert.Contains("com", failed.InvalidPatterns);
+        Assert.Contains("192.168.1.1", failed.InvalidPatterns);
+    }
+
+    [Fact]
+    public void ImportSimpleList_DoesNotRemoveExcludedFromDisabledBuiltIn_AndDoesNotReactivateDisabledCustom()
+    {
+        var current = Presets.DefaultConfig();
+        var docs = current.Packs.Single(p => p.Id == Presets.IdGoogleDocs);
+        docs.Enabled = false;
+        docs.Excluded.Add("forms.google.com");
+
+        current.Packs.Add(new DomainPack
+        {
+            Name = Presets.CustomPackName,
+            BuiltIn = false,
+            Blocks = false,
+            Enabled = false,
+            Domains = { "apagado-previo.org" }
+        });
+
+        string simpleTxt = """
+            forms.google.com
+            nuevo-importado.org
+            """;
+
+        var res = DomainBackupText.Import(simpleTxt, current, replaceCustomInSimpleMode: false);
+        Assert.True(res.Success, res.ErrorMessage);
+        var imported = res.Config!;
+
+        // forms.google.com sigue excluido en el paquete deshabilitado y fue agregado para quedar permitido
+        var importedDocs = imported.Packs.Single(p => p.Id == Presets.IdGoogleDocs);
+        Assert.Contains("forms.google.com", importedDocs.Excluded);
+        Assert.True(imported.IsAllowed("forms.google.com"));
+        Assert.True(imported.IsAllowed("nuevo-importado.org"));
+
+        // "Personalizados" previo permanece deshabilitado y sus dominios no se reactivan
+        var oldCustom = imported.Packs.Single(p => !p.BuiltIn && p.Name == Presets.CustomPackName);
+        Assert.False(oldCustom.Enabled);
+        Assert.False(imported.IsAllowed("apagado-previo.org"));
+
+        var importedPack = imported.Packs.Single(p => !p.BuiltIn && p.Name == Presets.CustomPackName + " (importados)");
+        Assert.True(importedPack.Enabled);
+        Assert.Contains("nuevo-importado.org", importedPack.Domains);
+    }
 }

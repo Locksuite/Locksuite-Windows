@@ -65,4 +65,13 @@ public class TrialConfigTests
         var t = TrialConfig.StartNow(10, TrialEndAction.AutoRemove, false, DateTimeOffset.UtcNow);
         Assert.Contains("AutoRemove", t.ToJson());
     }
+
+    [Fact]
+    public void RemainingSeconds_ClampsExtremeDurationsWithoutOverflow()
+    {
+        var now = DateTimeOffset.UtcNow;
+        var t = TrialConfig.StartNow(40_000_000, TrialEndAction.Prompt, false, now);
+        int remaining = t.RemainingSeconds(now);
+        Assert.Equal(int.MaxValue, remaining);
+    }
 }

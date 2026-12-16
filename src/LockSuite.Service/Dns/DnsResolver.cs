@@ -28,11 +28,17 @@ public sealed class DnsResolver : IDisposable
     private int _upstreamTimeoutMs = UpstreamTimeoutMs;
     private int _primaryWithFallbackTimeoutMs = PrimaryUpstreamWithFallbackTimeoutMs;
 
+    private readonly object _lifecycleLock = new();
+    private readonly object _stopGate = new();
+    private readonly ManualResetEventSlim _disposeSignal = new(false);
     private Socket? _listenerSocket;
     private Socket? _tcpListenerSocket;
     private CancellationTokenSource? _cts;
     private Task? _listenerTask;
     private Task? _tcpListenerTask;
+    private int _inFlightTasks;
+    private TaskCompletionSource? _drainTcs;
+    private bool _disposed;
 
     private Func<bool>? _sniProxyActive;
 
@@ -84,7 +90,14 @@ public sealed class DnsResolver : IDisposable
 
     /// <summary>True si el socket UDP esta efectivamente escuchando en 127.0.0.1:53.</summary>
     public bool IsListening { get; private set; }
-    internal int BoundPort => (_listenerSocket?.LocalEndPoint as IPEndPoint)?.Port ?? 0;
+    internal int BoundPort
+    {
+        get
+        {
+            var sock = _listenerSocket;
+            return (sock?.LocalEndPoint as IPEndPoint)?.Port ?? 0;
+        }
+    }
 
     public DnsResolver(
         ILogger<DnsResolver> logger,
@@ -187,45 +200,64 @@ public sealed class DnsResolver : IDisposable
     /// </summary>
     public void Start()
     {
-        if (_listenerSocket != null) return;
-
-        for (int attempt = 1; attempt <= MaxBindAttempts; attempt++)
+        lock (_stopGate)
         {
-            Socket? socket = null;
-            try
+            if (_disposed) return;
+            lock (_lifecycleLock)
             {
-                socket = new Socket(AddressFamily.InterNetwork, SocketType.Dgram, ProtocolType.Udp);
-                socket.SetSocketOption(SocketOptionLevel.Socket, SocketOptionName.ExclusiveAddressUse, true);
-                DisableUdpConnReset(socket);
-                socket.Bind(_listenEndpoint);
-
-                _listenerSocket = socket;
-                _cts?.Dispose();
-                _cts = new CancellationTokenSource();
-                _listenerTask = Task.Run(() => ListenLoopAsync(_cts.Token));
-                IsListening = true;
-                _logger.LogInformation("Resolutor DNS local (UDP) iniciado y escuchando en {Endpoint}", socket.LocalEndPoint);
-
-                TryStartTcpListener((IPEndPoint)socket.LocalEndPoint!, _cts.Token);
-                return;
+                if (_listenerSocket != null) return;
             }
-            catch (Exception ex)
+
+            for (int attempt = 1; attempt <= MaxBindAttempts; attempt++)
             {
-                try { socket?.Dispose(); } catch { /* best-effort */ }
-                _logger.LogError(ex, "Fallo al enlazar el resolutor DNS en {Endpoint} (intento {Attempt}/{Max})",
-                    _listenEndpoint, attempt, MaxBindAttempts);
-                if (attempt < MaxBindAttempts)
+                if (_disposed) return;
+                Socket? socket = null;
+                try
                 {
-                    Thread.Sleep(1000);
+                    socket = new Socket(AddressFamily.InterNetwork, SocketType.Dgram, ProtocolType.Udp);
+                    socket.SetSocketOption(SocketOptionLevel.Socket, SocketOptionName.ExclusiveAddressUse, true);
+                    DisableUdpConnReset(socket);
+                    socket.Bind(_listenEndpoint);
+
+                    var cts = new CancellationTokenSource();
+                    lock (_lifecycleLock)
+                    {
+                        if (_disposed)
+                        {
+                            cts.Dispose();
+                            socket.Dispose();
+                            return;
+                        }
+                        _listenerSocket = socket;
+                        _cts?.Dispose();
+                        _cts = cts;
+                        _listenerTask = Task.Run(() => ListenLoopAsync(socket, cts.Token));
+                        IsListening = true;
+                    }
+
+                    _logger.LogInformation("Resolutor DNS local (UDP) iniciado y escuchando en {Endpoint}", socket.LocalEndPoint);
+
+                    TryStartTcpListener((IPEndPoint)socket.LocalEndPoint!, cts.Token);
+                    return;
+                }
+                catch (Exception ex)
+                {
+                    try { socket?.Dispose(); } catch { /* best-effort */ }
+                    _logger.LogError(ex, "Fallo al enlazar el resolutor DNS en {Endpoint} (intento {Attempt}/{Max})",
+                        _listenEndpoint, attempt, MaxBindAttempts);
+                    if (attempt < MaxBindAttempts)
+                    {
+                        if (_disposeSignal.Wait(1000)) return;
+                    }
                 }
             }
-        }
 
-        IsListening = false;
-        _logger.LogCritical(
-            "No se pudo iniciar el resolutor DNS local en {Endpoint}. " +
-            "El filtrado por dominio no funcionara hasta resolver esto (¿puerto 53 ocupado por otro servicio DNS?). " +
-            "La red permanece bloqueada por WFP (fail-closed).", _listenEndpoint);
+            IsListening = false;
+            _logger.LogCritical(
+                "No se pudo iniciar el resolutor DNS local en {Endpoint}. " +
+                "El filtrado por dominio no funcionara hasta resolver esto (¿puerto 53 ocupado por otro servicio DNS?). " +
+                "La red permanece bloqueada por WFP (fail-closed).", _listenEndpoint);
+        }
     }
 
     private void TryStartTcpListener(IPEndPoint boundUdpEndpoint, CancellationToken token)
@@ -237,8 +269,16 @@ public sealed class DnsResolver : IDisposable
             tcpSocket.SetSocketOption(SocketOptionLevel.Socket, SocketOptionName.ExclusiveAddressUse, true);
             tcpSocket.Bind(boundUdpEndpoint);
             tcpSocket.Listen(64);
-            _tcpListenerSocket = tcpSocket;
-            _tcpListenerTask = Task.Run(() => ListenTcpLoopAsync(token));
+            lock (_lifecycleLock)
+            {
+                if (_disposed || token.IsCancellationRequested)
+                {
+                    tcpSocket.Dispose();
+                    return;
+                }
+                _tcpListenerSocket = tcpSocket;
+                _tcpListenerTask = Task.Run(() => ListenTcpLoopAsync(tcpSocket, token));
+            }
             _logger.LogInformation("Resolutor DNS local (TCP) escuchando en {Endpoint}", boundUdpEndpoint);
         }
         catch (Exception ex)
@@ -270,25 +310,97 @@ public sealed class DnsResolver : IDisposable
 
     public void Stop()
     {
-        _cts?.Cancel();
-        try { _listenerSocket?.Close(); } catch { }
-        try { _tcpListenerSocket?.Close(); } catch { }
-        _listenerSocket = null;
-        _tcpListenerSocket = null;
-        IsListening = false;
+        lock (_stopGate)
+        {
+            StopCoreLocked();
+        }
+    }
+
+    private void StopCoreLocked()
+    {
+        CancellationTokenSource? ctsToCancel;
+        Socket? udpSock;
+        Socket? tcpSock;
+        Task? udpTask;
+        Task? tcpTask;
+        TaskCompletionSource? drainTcs = null;
+
+        lock (_lifecycleLock)
+        {
+            ctsToCancel = _cts;
+            udpSock = _listenerSocket;
+            tcpSock = _tcpListenerSocket;
+            udpTask = _listenerTask;
+            tcpTask = _tcpListenerTask;
+
+            _listenerSocket = null;
+            _tcpListenerSocket = null;
+            _listenerTask = null;
+            _tcpListenerTask = null;
+            IsListening = false;
+
+            if (Volatile.Read(ref _inFlightTasks) > 0)
+            {
+                _drainTcs = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                drainTcs = _drainTcs;
+            }
+        }
+
+        try { ctsToCancel?.Cancel(); } catch { }
+        try { udpSock?.Close(); } catch { }
+        try { udpSock?.Dispose(); } catch { }
+        try { tcpSock?.Close(); } catch { }
+        try { tcpSock?.Dispose(); } catch { }
+
+        try { udpTask?.Wait(1000); } catch { }
+        try { tcpTask?.Wait(1000); } catch { }
+
+        if (drainTcs != null && Volatile.Read(ref _inFlightTasks) > 0)
+        {
+            try { drainTcs.Task.Wait(1500); } catch { }
+        }
+
+        lock (_lifecycleLock)
+        {
+            if (ReferenceEquals(_drainTcs, drainTcs))
+            {
+                _drainTcs = null;
+            }
+            if (ReferenceEquals(_cts, ctsToCancel))
+            {
+                _cts = null;
+            }
+        }
+
+        try { ctsToCancel?.Dispose(); } catch { }
         _logger.LogInformation("Resolutor DNS local detenido");
     }
 
-    private async Task ListenLoopAsync(CancellationToken token)
+    private void IncrementInFlight() => Interlocked.Increment(ref _inFlightTasks);
+
+    private void DecrementInFlight()
+    {
+        if (Interlocked.Decrement(ref _inFlightTasks) == 0)
+        {
+            TaskCompletionSource? tcs;
+            lock (_lifecycleLock)
+            {
+                tcs = _drainTcs;
+            }
+            tcs?.TrySetResult();
+        }
+    }
+
+    private async Task ListenLoopAsync(Socket listener, CancellationToken token)
     {
         byte[] buffer = new byte[4096];
         EndPoint remoteEndpoint = new IPEndPoint(IPAddress.Any, 0);
 
-        while (!token.IsCancellationRequested && _listenerSocket != null)
+        while (!token.IsCancellationRequested)
         {
             try
             {
-                var result = await _listenerSocket.ReceiveFromAsync(
+                var result = await listener.ReceiveFromAsync(
                     buffer,
                     SocketFlags.None,
                     remoteEndpoint,
@@ -302,24 +414,44 @@ public sealed class DnsResolver : IDisposable
 
                 // Back-pressure: espera un cupo antes de procesar; limita tareas/sockets en vuelo.
                 await _concurrency.WaitAsync(token);
-                _ = Task.Run(async () =>
+                IncrementInFlight();
+                try
                 {
-                    try
+                    _ = Task.Run(async () =>
                     {
-                        string clientIp = clientEp is IPEndPoint ipEp ? ipEp.Address.ToString() : "127.0.0.1";
-                        byte[] response = await ProcessQueryPayloadAsync(queryData, clientIp, token);
-                        if (response.Length > 0)
+                        try
                         {
-                            await SendResponseAsync(response, clientEp);
+                            string clientIp = clientEp is IPEndPoint ipEp ? ipEp.Address.ToString() : "127.0.0.1";
+                            byte[] response = await ProcessQueryPayloadAsync(queryData, clientIp, token);
+                            if (response.Length > 0)
+                            {
+                                response = DnsPacket.TruncateForUdpIfNeeded(queryData, queryData.Length, response);
+                                await SendResponseAsync(listener, response, clientEp);
+                            }
                         }
-                    }
-                    finally
-                    {
-                        _concurrency.Release();
-                    }
-                }, token);
+                        catch (Exception ex) when (ex is not OperationCanceledException)
+                        {
+                            _logger.LogDebug(ex, "Error al procesar consulta DNS UDP");
+                        }
+                        finally
+                        {
+                            try { _concurrency.Release(); } catch (ObjectDisposedException) { }
+                            DecrementInFlight();
+                        }
+                    }, CancellationToken.None);
+                }
+                catch
+                {
+                    try { _concurrency.Release(); } catch (ObjectDisposedException) { }
+                    DecrementInFlight();
+                    throw;
+                }
             }
             catch (OperationCanceledException)
+            {
+                break;
+            }
+            catch (ObjectDisposedException)
             {
                 break;
             }
@@ -335,28 +467,53 @@ public sealed class DnsResolver : IDisposable
         }
     }
 
-    private async Task ListenTcpLoopAsync(CancellationToken token)
+    private async Task ListenTcpLoopAsync(Socket tcpListener, CancellationToken token)
     {
-        while (!token.IsCancellationRequested && _tcpListenerSocket != null)
+        while (!token.IsCancellationRequested)
         {
             try
             {
-                Socket client = await _tcpListenerSocket.AcceptAsync(token);
-                await _concurrency.WaitAsync(token);
-                _ = Task.Run(async () =>
+                Socket client = await tcpListener.AcceptAsync(token);
+                try
                 {
-                    try
+                    await _concurrency.WaitAsync(token);
+                }
+                catch
+                {
+                    try { client.Dispose(); } catch { }
+                    throw;
+                }
+
+                IncrementInFlight();
+                try
+                {
+                    _ = Task.Run(async () =>
                     {
-                        await HandleTcpClientAsync(client, token);
-                    }
-                    finally
-                    {
-                        try { client.Dispose(); } catch { }
-                        _concurrency.Release();
-                    }
-                }, token);
+                        try
+                        {
+                            await HandleTcpClientAsync(client, token);
+                        }
+                        finally
+                        {
+                            try { client.Dispose(); } catch { }
+                            try { _concurrency.Release(); } catch (ObjectDisposedException) { }
+                            DecrementInFlight();
+                        }
+                    }, CancellationToken.None);
+                }
+                catch
+                {
+                    try { client.Dispose(); } catch { }
+                    try { _concurrency.Release(); } catch (ObjectDisposedException) { }
+                    DecrementInFlight();
+                    throw;
+                }
             }
             catch (OperationCanceledException)
+            {
+                break;
+            }
+            catch (ObjectDisposedException)
             {
                 break;
             }
@@ -498,8 +655,6 @@ public sealed class DnsResolver : IDisposable
                     return DnsPacket.CreateNxDomainResponse(queryData, queryData.Length);
                 }
 
-                Interlocked.Increment(ref _allowedQueries);
-
                 if (analysis.ValidIps.Count > 0)
                 {
                     var ipsOnly = new List<IPAddress>(analysis.ValidIps.Count);
@@ -511,15 +666,50 @@ public sealed class DnsResolver : IDisposable
                     }
 
                     CacheIps(domain, ipsOnly, minTtl);
+                    Interlocked.Increment(ref _allowedQueries);
                     return DnsPacket.CreateSyntheticAResponse(queryData, queryData.Length, IPAddress.Loopback, 60);
                 }
 
                 // Sin IPs públicas válidas (ej. NXDOMAIN, NODATA o solo IPs privadas filtradas)
-                if (analysis.SawRejectedPrivateIp)
+                if (analysis.SawRejectedPrivateIp || analysis.SawRejectedUnsolicited)
                 {
+                    Interlocked.Increment(ref _allowedQueries);
                     return DnsPacket.CreateNoDataResponse(queryData, queryData.Length);
                 }
 
+                // Soporte IPv6-only cuando useSniProxy == true:
+                // Si la respuesta A fue NOERROR sin IPs privadas rechazadas, consultar AAAA para encaminar vía SniProxy.
+                if ((sniUpstreamResp[3] & 0x0F) == 0)
+                {
+                    var ipv6List = new List<IPAddress>();
+                    uint minV6Ttl = MaxCacheTtlSeconds;
+                    string? blockedV6Cname = await ResolveTypeWithCnameAsync(
+                        DomainMatcher.Normalize(domain),
+                        DnsPacket.TypeAAAA,
+                        ipv6List,
+                        ttl => { if (ttl < minV6Ttl) minV6Ttl = ttl; },
+                        token);
+
+                    if (blockedV6Cname != null)
+                    {
+                        Interlocked.Increment(ref _blockedQueries);
+                        _logger.LogWarning("BLOQUEADO por CNAME fijo (AAAA): {Domain} -> {CName}", domain, blockedV6Cname);
+                        if (_configManager.LearningMode)
+                        {
+                            _learningManager.RecordBlocked(blockedV6Cname, clientIp);
+                        }
+                        return DnsPacket.CreateNxDomainResponse(queryData, queryData.Length);
+                    }
+
+                    if (ipv6List.Count > 0)
+                    {
+                        CacheIps(domain, ipv6List, minV6Ttl);
+                        Interlocked.Increment(ref _allowedQueries);
+                        return DnsPacket.CreateSyntheticAResponse(queryData, queryData.Length, IPAddress.Loopback, 60);
+                    }
+                }
+
+                Interlocked.Increment(ref _allowedQueries);
                 return sniUpstreamResp;
             }
         }
@@ -533,29 +723,82 @@ public sealed class DnsResolver : IDisposable
         }
 
         var responsePacket = DnsPacket.Parse(upstreamResponse, upstreamResponse.Length);
-        if (responsePacket != null)
+        if (responsePacket == null)
         {
-            var analysis = AnalyzeResponseAnswers(responsePacket, domain, MinTtlSeconds, MaxTtlSeconds);
-            if (analysis.BlockedCname != null)
+            return DnsPacket.CreateServFailResponse(queryData, queryData.Length);
+        }
+
+        var directAnalysis = AnalyzeResponseAnswers(responsePacket, domain, MinTtlSeconds, MaxTtlSeconds);
+        if (directAnalysis.BlockedCname != null)
+        {
+            Interlocked.Increment(ref _blockedQueries);
+            _logger.LogWarning("BLOQUEADO por CNAME fijo: {Domain} -> {CName}", domain, directAnalysis.BlockedCname);
+            if (_configManager.LearningMode)
             {
-                Interlocked.Increment(ref _blockedQueries);
-                _logger.LogWarning("BLOQUEADO por CNAME fijo: {Domain} -> {CName}", domain, analysis.BlockedCname);
-                if (_configManager.LearningMode)
-                {
-                    _learningManager.RecordBlocked(analysis.BlockedCname, clientIp);
-                }
-                return DnsPacket.CreateNxDomainResponse(queryData, queryData.Length);
+                _learningManager.RecordBlocked(directAnalysis.BlockedCname, clientIp);
+            }
+            return DnsPacket.CreateNxDomainResponse(queryData, queryData.Length);
+        }
+
+        if (directAnalysis.SawRejectedPrivateIp || directAnalysis.SawRejectedUnsolicited)
+        {
+            if (directAnalysis.ValidIps.Count == 0)
+            {
+                Interlocked.Increment(ref _allowedQueries);
+                return DnsPacket.CreateNoDataResponse(queryData, queryData.Length);
             }
 
-            if (!useSniProxy)
+            byte[] cleanResp = Array.Empty<byte>();
+            List<(IPAddress Ip, uint ClampedTtl)>? ipsToAuthorize = null;
+
+            if (packet.QuestionType == DnsPacket.TypeA)
             {
-                foreach (var (ip, ttl) in analysis.ValidIps)
+                cleanResp = DnsPacket.BuildSyntheticAResponse(queryData, queryData.Length, directAnalysis.ValidIps);
+                if (cleanResp.Length > 0)
+                {
+                    ipsToAuthorize = directAnalysis.ValidIps.FindAll(x =>
+                        (x.Ip.IsIPv4MappedToIPv6 ? x.Ip.MapToIPv4() : x.Ip).AddressFamily == AddressFamily.InterNetwork);
+                }
+            }
+            else if (packet.QuestionType == DnsPacket.TypeAAAA)
+            {
+                cleanResp = DnsPacket.BuildSyntheticAAAAResponse(queryData, queryData.Length, directAnalysis.ValidIps);
+                if (cleanResp.Length > 0)
+                {
+                    ipsToAuthorize = directAnalysis.ValidIps.FindAll(x =>
+                        !x.Ip.IsIPv4MappedToIPv6 && x.Ip.AddressFamily == AddressFamily.InterNetworkV6);
+                }
+            }
+
+            if (cleanResp.Length == 0)
+            {
+                Interlocked.Increment(ref _allowedQueries);
+                return DnsPacket.CreateNoDataResponse(queryData, queryData.Length);
+            }
+
+            if (!useSniProxy && ipsToAuthorize != null)
+            {
+                foreach (var (ip, ttl) in ipsToAuthorize)
                 {
                     TimeSpan duration = TimeSpan.FromSeconds(ttl);
                     _wfpManager.AllowIpTemporary(ip, duration);
                     _logger.LogInformation("Regla dinámica autorizada para IP {IP} ({Domain}), TTL: {Sec}s",
                         ip, domain, (int)duration.TotalSeconds);
                 }
+            }
+
+            Interlocked.Increment(ref _allowedQueries);
+            return cleanResp;
+        }
+
+        if (!useSniProxy)
+        {
+            foreach (var (ip, ttl) in directAnalysis.ValidIps)
+            {
+                TimeSpan duration = TimeSpan.FromSeconds(ttl);
+                _wfpManager.AllowIpTemporary(ip, duration);
+                _logger.LogInformation("Regla dinámica autorizada para IP {IP} ({Domain}), TTL: {Sec}s",
+                    ip, domain, (int)duration.TotalSeconds);
             }
         }
 
@@ -566,7 +809,8 @@ public sealed class DnsResolver : IDisposable
     private sealed record ResponseAnalysis(
         string? BlockedCname,
         List<(IPAddress Ip, uint ClampedTtl)> ValidIps,
-        bool SawRejectedPrivateIp);
+        bool SawRejectedPrivateIp,
+        bool SawRejectedUnsolicited);
 
     private ResponseAnalysis AnalyzeResponseAnswers(DnsPacket responsePacket, string domain, uint minTtl, uint maxTtl)
     {
@@ -587,7 +831,7 @@ public sealed class DnsResolver : IDisposable
                     {
                         if (_configManager.IsHardBlocked(cname))
                         {
-                            return new ResponseAnalysis(cname, new List<(IPAddress, uint)>(), false);
+                            return new ResponseAnalysis(cname, new List<(IPAddress, uint)>(), false, false);
                         }
 
                         if (allowedNames.Add(cname))
@@ -603,6 +847,7 @@ public sealed class DnsResolver : IDisposable
 
         var validIps = new List<(IPAddress Ip, uint ClampedTtl)>();
         bool sawRejectedPrivateIp = false;
+        bool sawRejectedUnsolicited = false;
 
         foreach (var ans in responsePacket.Answers)
         {
@@ -611,6 +856,7 @@ public sealed class DnsResolver : IDisposable
             string ansName = DomainMatcher.Normalize(ans.Name);
             if (!allowedNames.Contains(ansName))
             {
+                sawRejectedUnsolicited = true;
                 _logger.LogWarning("Respuesta DNS descartada por dominio no solicitado: {Name} (esperado: {Domain})",
                     ans.Name, domain);
                 continue;
@@ -628,7 +874,7 @@ public sealed class DnsResolver : IDisposable
             validIps.Add((ans.IpAddress, clampedTtl));
         }
 
-        return new ResponseAnalysis(null, validIps, sawRejectedPrivateIp);
+        return new ResponseAnalysis(null, validIps, sawRejectedPrivateIp, sawRejectedUnsolicited);
     }
 
     internal static bool ShouldUseDirectIp(string domain)
@@ -736,18 +982,28 @@ public sealed class DnsResolver : IDisposable
         Action<uint> onTtl,
         CancellationToken token)
     {
+        return await ResolveTypeWithCnameAsync(normalizedDomain, qtype, output, onTtl, token) != null;
+    }
+
+    private async Task<string?> ResolveTypeWithCnameAsync(
+        string normalizedDomain,
+        ushort qtype,
+        List<IPAddress> output,
+        Action<uint> onTtl,
+        CancellationToken token)
+    {
         ushort txId = (ushort)Interlocked.Increment(ref _nextTxId);
         byte[] query = DnsPacket.BuildStandardQuery(normalizedDomain, qtype, txId);
         byte[]? rawResp = await QueryUpstreamAsync(query, token);
-        if (rawResp == null || rawResp.Length < 12) return false;
+        if (rawResp == null || rawResp.Length < 12) return null;
 
         var parsed = DnsPacket.Parse(rawResp, rawResp.Length);
-        if (parsed == null) return false;
+        if (parsed == null) return null;
 
         var analysis = AnalyzeResponseAnswers(parsed, normalizedDomain, MinCacheTtlSeconds, MaxCacheTtlSeconds);
         if (analysis.BlockedCname != null)
         {
-            return true;
+            return analysis.BlockedCname;
         }
 
         foreach (var (ip, ttl) in analysis.ValidIps)
@@ -759,7 +1015,7 @@ public sealed class DnsResolver : IDisposable
             onTtl(ttl);
         }
 
-        return false;
+        return null;
     }
 
     private void CacheIps(string domain, IReadOnlyList<IPAddress> ips, uint ttlSeconds)
@@ -858,15 +1114,21 @@ public sealed class DnsResolver : IDisposable
         if (queryData.Length < 2) return null;
         ushort queryTxId = (ushort)((queryData[0] << 8) | queryData[1]);
 
+        int maxAttemptTimeout = Math.Max(_upstreamTimeoutMs, _primaryWithFallbackTimeoutMs);
+        int masterBudgetMs = Math.Max(5000, maxAttemptTimeout + 1000);
+        using var masterCts = CancellationTokenSource.CreateLinkedTokenSource(token);
+        masterCts.CancelAfter(masterBudgetMs);
+        CancellationToken budgetToken = masterCts.Token;
+
         bool sawPrimaryFailure = false;
         foreach (var attempt in GetOrderedUpstreamAttempts())
         {
-            if (token.IsCancellationRequested) break;
+            if (budgetToken.IsCancellationRequested) break;
             var upstream = attempt.Endpoint;
             try
             {
                 using var upstreamSocket = new Socket(upstream.AddressFamily, SocketType.Dgram, ProtocolType.Udp);
-                using var ctsTimeout = CancellationTokenSource.CreateLinkedTokenSource(token);
+                using var ctsTimeout = CancellationTokenSource.CreateLinkedTokenSource(budgetToken);
                 ctsTimeout.CancelAfter(attempt.TimeoutMs);
 
                 await upstreamSocket.ConnectAsync(upstream, ctsTimeout.Token);
@@ -883,7 +1145,7 @@ public sealed class DnsResolver : IDisposable
                         bool isTruncated = (respBuffer[2] & 0x02) != 0;
                         if (isTruncated)
                         {
-                            finalResp = await QueryUpstreamTcpAsync(upstream, queryData, queryTxId, _upstreamTimeoutMs, token);
+                            finalResp = await QueryUpstreamTcpAsync(upstream, queryData, queryTxId, _upstreamTimeoutMs, budgetToken);
                             if (finalResp == null)
                             {
                                 if (!attempt.IsFallback) sawPrimaryFailure = true;
@@ -894,6 +1156,14 @@ public sealed class DnsResolver : IDisposable
                         {
                             finalResp = new byte[received];
                             Buffer.BlockCopy(respBuffer, 0, finalResp, 0, received);
+                        }
+
+                        byte rcode = (byte)(finalResp[3] & 0x0F);
+                        if (rcode == 2 || rcode == 5) // SERVFAIL o REFUSED -> probar siguiente upstream
+                        {
+                            if (!attempt.IsFallback) sawPrimaryFailure = true;
+                            _logger.LogDebug("Upstream {Endpoint} respondió RCODE={Rcode}; probando siguiente upstream.", upstream, rcode);
+                            continue;
                         }
 
                         if (attempt.IsFallback && sawPrimaryFailure)
@@ -986,15 +1256,18 @@ public sealed class DnsResolver : IDisposable
         return true;
     }
 
-    private async Task SendResponseAsync(byte[] responseData, EndPoint clientEndpoint)
+    private async Task SendResponseAsync(Socket sock, byte[] responseData, EndPoint clientEndpoint)
     {
         try
         {
-            var sock = _listenerSocket;
-            if (sock != null && responseData.Length > 0)
+            if (responseData.Length > 0)
             {
                 await sock.SendToAsync(responseData, SocketFlags.None, clientEndpoint);
             }
+        }
+        catch (ObjectDisposedException)
+        {
+            // Socket cerrado durante apagado
         }
         catch (Exception ex)
         {
@@ -1061,8 +1334,14 @@ public sealed class DnsResolver : IDisposable
 
     public void Dispose()
     {
-        Stop();
-        _cts?.Dispose();
-        _concurrency.Dispose();
+        _disposeSignal.Set();
+        lock (_stopGate)
+        {
+            if (_disposed) return;
+            _disposed = true;
+            StopCoreLocked();
+            _concurrency.Dispose();
+            _disposeSignal.Dispose();
+        }
     }
 }

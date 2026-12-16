@@ -30,6 +30,7 @@ public sealed class Worker : BackgroundService
     private readonly CaptivePortalManager? _captivePortal;
     private readonly bool _testWfpMode;
     private readonly object _networkChangeLock = new();
+    private readonly object _networkRefreshLock = new();
     private Timer? _networkChangeTimer;
     private bool _networkWatchStopped;
 
@@ -83,6 +84,7 @@ public sealed class Worker : BackgroundService
         if (_captivePortal != null)
         {
             _captivePortal.Ended += OnCaptivePortalEnded;
+            _updateManager.SetCaptivePortalActiveProvider(() => _captivePortal?.IsActive ?? false);
         }
 
         // 3. Iniciar proxy SNI transparente (Fase 2) y enlazarlo al resolutor DNS
@@ -104,7 +106,6 @@ public sealed class Worker : BackgroundService
         if (!_dnsResolver.IsListening)
         {
             _logger.LogWarning("El resolutor DNS local no pudo enlazar al iniciar: se reintentará en segundo plano y no se aplica NRPT hasta que escuche.");
-            _dnsConfigurator.RemoveNrptRedirect();
         }
 
         // 7. Iniciar verificador de actualizaciones automáticas
@@ -138,6 +139,9 @@ public sealed class Worker : BackgroundService
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
         _logger.LogInformation("LockSuite Windows Service está en ejecución y filtrando.");
+
+        // Ceder el hilo inmediatamente para que StartAsync responda al SCM sin esperar a PowerShell (Error 1053).
+        await Task.Yield();
 
         EnsureDnsAndNrptReady(stoppingToken);
 
@@ -174,13 +178,26 @@ public sealed class Worker : BackgroundService
 
         try
         {
+            if (_sniProxy != null && !_sniProxy.IsListening && !_testWfpMode)
+            {
+                _sniProxy.Start();
+            }
+
             if (!_dnsResolver.IsListening && !_testWfpMode)
             {
                 _dnsResolver.Start();
             }
 
-            if (_dnsResolver.IsListening &&
-                !_dnsConfigurator.IsNrptApplied &&
+            if (!_dnsResolver.IsListening)
+            {
+                if (_dnsConfigurator.IsNrptApplied && !stoppingToken.IsCancellationRequested)
+                {
+                    _dnsConfigurator.RemoveNrptRedirect();
+                }
+                return;
+            }
+
+            if (!_dnsConfigurator.IsNrptApplied &&
                 !(_captivePortal?.IsActive ?? false) &&
                 !stoppingToken.IsCancellationRequested)
             {
@@ -196,7 +213,7 @@ public sealed class Worker : BackgroundService
         }
     }
 
-    public override Task StopAsync(CancellationToken cancellationToken)
+    public override async Task StopAsync(CancellationToken cancellationToken)
     {
         _logger.LogInformation("Deteniendo LockSuite Windows Service (parada ordenada)...");
         _dnsConfigurator.BeginShutdown();
@@ -215,29 +232,35 @@ public sealed class Worker : BackgroundService
             _networkChangeTimer = null;
         }
 
+        // Esperar si hay un refresco de DNS fallback en vuelo antes de desmontar componentes.
+        lock (_networkRefreshLock) { }
+
         // 0. Detener timer de portal cautivo antes de revertir NRPT (evita carrera en apagado)
         try { _captivePortal?.Dispose(); } catch { }
 
-        // 1. Detener IPC
+        // 1. Detener IPC y actualizador
         _pipeServer.Stop();
-
-        // 2. Detener actualizador
         _updateManager.Dispose();
 
-        // 3. Detener proxy SNI
+        // 2. Detener ExecuteAsync antes de cerrar proxy/DNS para evitar reintentos en paralelo
+        await base.StopAsync(cancellationToken);
+
+        // 3. Detener proxy SNI (espera drenaje acotado de conexiones)
         try { _sniProxy?.Stop(); } catch { }
 
         // 4. Restaurar DNS del sistema
         _dnsConfigurator.RemoveNrptRedirect();
 
-        // 5. Detener resolutor DNS
+        // 5. Detener resolutor DNS (espera drenaje acotado de consultas)
         _dnsResolver.Stop();
 
-        // 6. Revertir filtros WFP.
+        // 6. Breve espera de drenaje de clientes IPC antes de revertir filtros WFP
+        await Task.Delay(150);
+
+        // 7. Revertir filtros WFP.
         _wfpManager.Rollback();
 
         _logger.LogInformation("LockSuite Windows Service detenido correctamente. Conectividad restaurada.");
-        return base.StopAsync(cancellationToken);
     }
 
     private void OnNetworkAddressChanged(object? sender, EventArgs e) => ScheduleNetworkDnsRefresh();
@@ -246,6 +269,7 @@ public sealed class Worker : BackgroundService
 
     private void OnCaptivePortalEnded()
     {
+        _dnsResolver.ClearUpstreamCache();
         _dnsResolver.ResetUpstreamPreference();
         ScheduleNetworkDnsRefresh(delayMs: 500);
     }
@@ -261,27 +285,40 @@ public sealed class Worker : BackgroundService
         }
     }
 
-    private void RefreshSystemDnsFallbacks()
+    private bool IsNetworkWatchStopped()
     {
         lock (_networkChangeLock)
         {
-            if (_networkWatchStopped) return;
+            return _networkWatchStopped;
         }
+    }
 
-        try
+    private void RefreshSystemDnsFallbacks()
+    {
+        lock (_networkRefreshLock)
         {
-            var systemDns = _dnsConfigurator.CaptureCurrentDnsServers();
-            _dnsResolver.SetFallbackUpstreams(systemDns);
-            _dnsResolver.ClearUpstreamCache();
-            _dnsConfigurator.FlushDnsCache();
+            if (IsNetworkWatchStopped()) return;
 
-            _logger.LogInformation(
-                "Cambio de red detectado: DNS fallback actualizados ({Count} servidores).",
-                systemDns.Count);
-        }
-        catch (Exception ex)
-        {
-            _logger.LogWarning(ex, "Error al refrescar los servidores DNS tras cambio de red.");
+            try
+            {
+                var systemDns = _dnsConfigurator.CaptureCurrentDnsServers();
+                _dnsResolver.SetFallbackUpstreams(systemDns);
+                _dnsResolver.ClearUpstreamCache();
+
+                if (IsNetworkWatchStopped()) return;
+                _dnsConfigurator.FlushDnsCache();
+
+                if (IsNetworkWatchStopped()) return;
+                _updateManager.NotifyNetworkReady();
+
+                _logger.LogInformation(
+                    "Cambio de red detectado: DNS fallback actualizados ({Count} servidores).",
+                    systemDns.Count);
+            }
+            catch (Exception ex)
+            {
+                _logger.LogWarning(ex, "Error al refrescar los servidores DNS tras cambio de red.");
+            }
         }
     }
 }

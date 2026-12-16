@@ -85,13 +85,27 @@ public static class SniParser
             string? hostName = null;
             bool hasEch = false;
             bool hasBlockedEch = false;
+            bool seenServerName = false;
+            bool malformedExtensions = false;
 
             while (p + 4 <= end)
             {
                 int etype = (hs[p] << 8) | hs[p + 1];
                 int elen = (hs[p + 2] << 8) | hs[p + 3];
                 p += 4;
-                int extEnd = Math.Min(p + elen, end);
+
+                if (elen > end - p)
+                {
+                    if (etype == 0xFF0E || etype == 0xFE0D)
+                    {
+                        hasEch = true;
+                        hasBlockedEch = true;
+                    }
+                    malformedExtensions = true;
+                    break;
+                }
+
+                var extData = hs.Slice(p, elen);
 
                 if (etype == 0xFF0E)                          // draft ESNI (obsoleto, nunca es GREASE)
                 {
@@ -101,18 +115,29 @@ public static class SniParser
                 else if (etype == 0xFE0D)                     // ECH (RFC 9849): outer puede ser GREASE; inner/malformado se bloquea
                 {
                     hasEch = true;
-                    if (elen > end - p || !IsValidOuterEchExtension(hs[p..extEnd]))
+                    if (!IsValidOuterEchExtension(extData))
                     {
                         hasBlockedEch = true;
                     }
                 }
-                else if (etype == 0x0000 && hostName is null) // server_name
+                else if (etype == 0x0000)                     // server_name
                 {
-                    hostName = ParseServerNameExtension(hs[p..extEnd]);
+                    if (seenServerName)
+                    {
+                        // RFC 5246/8446 prohíbe extensiones duplicadas del mismo tipo.
+                        malformedExtensions = true;
+                        break;
+                    }
+                    seenServerName = true;
+                    hostName = ParseServerNameExtension(extData);
                 }
 
-                if (elen > end - p) break;
                 p += elen;
+            }
+
+            if (p != end || malformedExtensions)
+            {
+                hostName = null;
             }
 
             return new SniParseResult(true, hostName, hasEch, hasBlockedEch);
@@ -149,42 +174,68 @@ public static class SniParser
     {
         if (extData.Length < 2) return null;
         int listLen = (extData[0] << 8) | extData[1];
-        int sp = 2;
-        int listEnd = Math.Min(sp + listLen, extData.Length);
+        if (listLen < 1 || 2 + listLen != extData.Length) return null;
 
-        while (sp + 3 <= listEnd)
+        int sp = 2;
+        int listEnd = extData.Length;
+        string? hostName = null;
+
+        while (sp < listEnd)
         {
+            if (sp + 3 > listEnd) return null;
             int ntype = extData[sp]; sp += 1;
             int nlen = (extData[sp] << 8) | extData[sp + 1]; sp += 2;
             if (nlen > listEnd - sp) return null;
 
             if (ntype == 0x00)                                // host_name
             {
+                if (hostName is not null) return null;        // RFC 6066 §3 prohíbe múltiples entradas host_name
                 var nameBytes = extData.Slice(sp, nlen);
                 if (!IsValidHostNameBytes(nameBytes)) return null;
                 var normalized = DomainMatcher.Normalize(Encoding.ASCII.GetString(nameBytes));
-                return normalized.Length > 0 ? normalized : null;
+                if (normalized.Length == 0) return null;
+                hostName = normalized;
             }
 
             sp += nlen;
         }
 
-        return null;
+        return hostName;
     }
 
     private static bool IsValidHostNameBytes(ReadOnlySpan<byte> bytes)
     {
+        if (bytes.Length == 0 || bytes.Length > 254) return false;
+        if (bytes[^1] == (byte)'.')
+        {
+            bytes = bytes[..^1];
+        }
         if (bytes.Length == 0 || bytes.Length > 253) return false;
+
+        int labelLen = 0;
+        byte prev = 0;
         foreach (byte b in bytes)
         {
+            if (b == (byte)'.')
+            {
+                if (labelLen == 0 || labelLen > 63 || prev == (byte)'-') return false;
+                labelLen = 0;
+                prev = b;
+                continue;
+            }
+
             bool ok = (b >= (byte)'a' && b <= (byte)'z')
                    || (b >= (byte)'A' && b <= (byte)'Z')
                    || (b >= (byte)'0' && b <= (byte)'9')
-                   || b == (byte)'.'
-                   || b == (byte)'-'
-                   || b == (byte)'_';
+                   || b == (byte)'-';
             if (!ok) return false;
+            if (labelLen == 0 && b == (byte)'-') return false;
+
+            labelLen++;
+            if (labelLen > 63) return false;
+            prev = b;
         }
-        return true;
+
+        return labelLen >= 1 && prev != (byte)'-';
     }
 }

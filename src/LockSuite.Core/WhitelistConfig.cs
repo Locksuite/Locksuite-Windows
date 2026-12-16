@@ -102,7 +102,7 @@ public sealed class WhitelistConfig
              .Where(p => p is not null && filter(p))
              .SelectMany(p => p.Domains ?? new List<string>())
              .Where(d => d is not null)
-             .Select(d => d.Trim().ToLowerInvariant())
+             .Select(d => DomainMatcher.Normalize(d))
              .Where(d => d.Length > 0)
              .Distinct()
              .ToList();

@@ -25,11 +25,13 @@
             <Setter Property="FontWeight" Value="Medium"/>
             <Setter Property="Height" Value="44"/>
             <Setter Property="Margin" Value="0,2"/>
+            <Setter Property="FocusVisualStyle" Value="{x:Null}"/>
             <Setter Property="Cursor" Value="Hand"/>
             <Setter Property="Template">
                 <Setter.Value>
                     <ControlTemplate TargetType="RadioButton">
-                        <Border x:Name="border" CornerRadius="22" Background="Transparent" Padding="14,0">
+                        <Border x:Name="border" CornerRadius="22" Background="Transparent"
+                                BorderBrush="Transparent" BorderThickness="2" Padding="12,0">
                             <ContentPresenter VerticalAlignment="Center"/>
                         </Border>
                         <ControlTemplate.Triggers>
@@ -41,6 +43,9 @@
                                 <Setter TargetName="border" Property="Background" Value="#D3E3FD"/>
                                 <Setter Property="Foreground" Value="#041E49"/>
                                 <Setter Property="FontWeight" Value="SemiBold"/>
+                            </Trigger>
+                            <Trigger Property="IsKeyboardFocused" Value="True">
+                                <Setter TargetName="border" Property="BorderBrush" Value="#0B57D0"/>
                             </Trigger>
                         </ControlTemplate.Triggers>
                     </ControlTemplate>
@@ -55,6 +60,7 @@
             <Setter Property="FontWeight" Value="Medium"/>
             <Setter Property="Height" Value="36"/>
             <Setter Property="Margin" Value="0,0,8,0"/>
+            <Setter Property="FocusVisualStyle" Value="{x:Null}"/>
             <Setter Property="Cursor" Value="Hand"/>
             <Setter Property="Template">
                 <Setter.Value>
@@ -72,6 +78,10 @@
                                 <Setter TargetName="border" Property="BorderBrush" Value="#A8C7FA"/>
                                 <Setter Property="Foreground" Value="#041E49"/>
                                 <Setter Property="FontWeight" Value="SemiBold"/>
+                            </Trigger>
+                            <Trigger Property="IsKeyboardFocused" Value="True">
+                                <Setter TargetName="border" Property="BorderBrush" Value="#0B57D0"/>
+                                <Setter TargetName="border" Property="BorderThickness" Value="2"/>
                             </Trigger>
                         </ControlTemplate.Triggers>
                     </ControlTemplate>
@@ -120,20 +130,31 @@
         <Style x:Key="GearButtonStyle" TargetType="Button">
             <Setter Property="Background" Value="Transparent"/>
             <Setter Property="Foreground" Value="#444746"/>
-            <Setter Property="BorderThickness" Value="0"/>
+            <Setter Property="BorderBrush" Value="Transparent"/>
+            <Setter Property="BorderThickness" Value="2"/>
             <Setter Property="Height" Value="44"/>
+            <Setter Property="FocusVisualStyle" Value="{x:Null}"/>
             <Setter Property="Cursor" Value="Hand"/>
             <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
             <Setter Property="Template">
                 <Setter.Value>
                     <ControlTemplate TargetType="Button">
-                        <Border x:Name="Bg" Background="{TemplateBinding Background}" CornerRadius="22" Padding="14,0">
+                        <Border x:Name="Bg" Background="{TemplateBinding Background}"
+                                BorderBrush="{TemplateBinding BorderBrush}"
+                                BorderThickness="{TemplateBinding BorderThickness}"
+                                CornerRadius="22" Padding="12,0">
                             <ContentPresenter VerticalAlignment="Center"/>
                         </Border>
                         <ControlTemplate.Triggers>
                             <Trigger Property="IsMouseOver" Value="True">
                                 <Setter TargetName="Bg" Property="Background" Value="#E3E8F0"/>
                                 <Setter Property="Foreground" Value="#1F1F1F"/>
+                            </Trigger>
+                            <Trigger Property="IsPressed" Value="True">
+                                <Setter TargetName="Bg" Property="Background" Value="#D5DCE4"/>
+                            </Trigger>
+                            <Trigger Property="IsKeyboardFocused" Value="True">
+                                <Setter TargetName="Bg" Property="BorderBrush" Value="#0B57D0"/>
                             </Trigger>
                         </ControlTemplate.Triggers>
                     </ControlTemplate>
@@ -167,7 +188,7 @@
                                     <Path Fill="White"
                                           Data="M18,8h-1V6c0-2.76-2.24-5-5-5S7,3.24,7,6v2H6c-1.1,0-2,0.9-2,2v10c0,1.1,0.9,2,2,2h12c1.1,0,2-0.9,2-2V10C20,8.9,19.1,8,18,8z M12,17c-1.1,0-2-0.9-2-2s0.9-2,2-2s2,0.9,2,2S13.1,17,12,17z M15.1,8H8.9V6c0-1.71,1.39-3.1,3.1-3.1s3.1,1.39,3.1,3.1V8z"/>
                                 </Viewbox>
-                                <Ellipse Width="9" Height="9" Fill="#1E8E3E" Stroke="#0B57D0" StrokeThickness="1.5"
+                                <Ellipse Width="9" Height="9" Fill="{Binding SidebarDotColor}" Stroke="#0B57D0" StrokeThickness="1.5"
                                          HorizontalAlignment="Right" VerticalAlignment="Bottom" Margin="0,0,2,2"/>
                             </Grid>
                         </Border>
@@ -260,6 +281,13 @@
                             </Border>
                         </Grid>
                     </Button>
+
+                    <StackPanel Margin="12,8,12,0">
+                        <TextBlock Text="{Binding SidebarVersionText}" FontSize="11" Foreground="#747775"/>
+                        <TextBlock Text="Versión UI ≠ Servicio" FontSize="10.5" FontWeight="SemiBold" Foreground="#B06000"
+                                   Visibility="{Binding IsVersionMismatch, Converter={StaticResource BoolToVis}}"
+                                   ToolTip="{Binding VersionMismatchWarningText}"/>
+                    </StackPanel>
                 </StackPanel>
             </Grid>
         </Border>
@@ -273,6 +301,51 @@
 
             <!-- Conditional Alert Banners (only visible when an alert or temporary mode is active) -->
             <StackPanel Grid.Row="0" Margin="28,16,28,0">
+                <!-- Update installing (informational blue) -->
+                <Border Background="#E8F0FE" BorderBrush="#A8C7FA" BorderThickness="1" CornerRadius="12" Padding="14,10" Margin="0,0,0,10"
+                        Visibility="{Binding IsUpdateInstalling, Converter={StaticResource BoolToVis}}">
+                    <StackPanel Orientation="Horizontal">
+                        <TextBlock Text="🔄" FontSize="16" Margin="0,0,10,0" VerticalAlignment="Center"/>
+                        <TextBlock TextWrapping="Wrap" Foreground="#041E49" FontSize="13" FontWeight="SemiBold" VerticalAlignment="Center"
+                                   Text="{Binding UpdateInstallBannerText}"/>
+                    </StackPanel>
+                </Border>
+
+                <!-- Update available / downloading / verifying (informational blue) -->
+                <Border Background="#E8F0FE" BorderBrush="#A8C7FA" BorderThickness="1" CornerRadius="12" Padding="14,10" Margin="0,0,0,10"
+                        Visibility="{Binding HasUpdateAvailable, Converter={StaticResource BoolToVis}}">
+                    <StackPanel Orientation="Horizontal">
+                        <TextBlock Text="⬇️" FontSize="16" Margin="0,0,10,0" VerticalAlignment="Center"/>
+                        <TextBlock TextWrapping="Wrap" Foreground="#041E49" FontSize="13" VerticalAlignment="Center"
+                                   Text="{Binding UpdateProgressBannerText}"/>
+                    </StackPanel>
+                </Border>
+
+                <!-- Update failed (warning orange with retry button) -->
+                <Border Background="#FEF7E0" BorderBrush="#FDD663" BorderThickness="1" CornerRadius="12" Padding="14,10" Margin="0,0,0,10"
+                        Visibility="{Binding IsUpdateFailed, Converter={StaticResource BoolToVis}}">
+                    <Grid>
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*"/>
+                            <ColumnDefinition Width="Auto"/>
+                        </Grid.ColumnDefinitions>
+                        <StackPanel Grid.Column="0" Orientation="Horizontal" VerticalAlignment="Center">
+                            <TextBlock Text="⚠️" FontSize="16" Margin="0,0,10,0" VerticalAlignment="Center"/>
+                            <StackPanel VerticalAlignment="Center">
+                                <TextBlock Text="No se pudo completar la actualización automática de LockSuite."
+                                           Foreground="#7A4F01" FontSize="13" FontWeight="SemiBold" TextWrapping="Wrap"/>
+                                <TextBlock Text="{Binding UpdateErrorText}" Foreground="#7A4F01" FontSize="12" TextWrapping="Wrap"
+                                           Margin="0,2,0,0"
+                                           Visibility="{Binding HasUpdateError, Converter={StaticResource BoolToVis}}"/>
+                            </StackPanel>
+                        </StackPanel>
+                        <Button Grid.Column="1" Content="Reintentar actualización" Style="{StaticResource M3OutlinedButtonStyle}"
+                                Foreground="#7A4F01" BorderBrush="#FDD663" Margin="12,0,0,0" Padding="12,6" Height="32" FontSize="12"
+                                VerticalAlignment="Center" IsEnabled="{Binding CanCheckForUpdates}"
+                                Click="BtnCheckUpdate_Click"/>
+                    </Grid>
+                </Border>
+
                 <!-- Trial in progress -->
                 <Border Background="#E8F0FE" BorderBrush="#A8C7FA" BorderThickness="1" CornerRadius="12" Padding="14,10" Margin="0,0,0,10"
                         Visibility="{Binding IsTrialActive, Converter={StaticResource BoolToVis}}">
@@ -398,11 +471,12 @@
                             <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
                                 <!-- Pill Search Bar -->
                                 <Border Background="#EFF3F8" BorderBrush="#DDE3EA" BorderThickness="1"
-                                        CornerRadius="22" Width="260" Height="40" Padding="14,0" Margin="0,0,8,0">
+                                        CornerRadius="22" Width="260" Height="40" Padding="14,0,8,0" Margin="0,0,8,0">
                                     <Grid>
                                         <Grid.ColumnDefinitions>
                                             <ColumnDefinition Width="Auto"/>
                                             <ColumnDefinition Width="*"/>
+                                            <ColumnDefinition Width="Auto"/>
                                         </Grid.ColumnDefinitions>
                                         <Viewbox Grid.Column="0" Width="16" Height="16" Margin="0,0,8,0" VerticalAlignment="Center">
                                             <Path Fill="#5F6368"
@@ -425,11 +499,18 @@
                                                 </Style>
                                             </TextBlock.Style>
                                         </TextBlock>
+                                        <Button Grid.Column="2" Content="✕" Width="26" Height="26"
+                                                Background="Transparent" BorderThickness="0" Foreground="#5F6368" FontSize="12"
+                                                Cursor="Hand" ToolTip="Limpiar búsqueda" VerticalAlignment="Center"
+                                                Visibility="{Binding HasUserSearchQuery, Converter={StaticResource BoolToVis}}"
+                                                Click="BtnClearUserSearch_Click"/>
                                     </Grid>
                                 </Border>
 
-                                <Button Style="{StaticResource M3OutlinedButtonStyle}" Width="40" Height="40" Padding="0"
-                                        ToolTip="Actualizar estado y lista de aplicaciones" Click="BtnRefresh_Click">
+                                <Button x:Name="BtnRefresh" Style="{StaticResource M3OutlinedButtonStyle}" Width="40" Height="40" Padding="0"
+                                        ToolTip="Recargar estado y aplicaciones"
+                                        IsEnabled="{Binding IsRefreshing, Converter={StaticResource InverseBool}}"
+                                        Click="BtnRefresh_Click">
                                     <Viewbox Width="18" Height="18">
                                         <Path Fill="#444746"
                                               Data="M17.65,6.35C16.2,4.9,14.21,4,12,4c-4.42,0-7.99,3.58-7.99,8s3.57,8,7.99,8c3.73,0,6.84-2.55,7.73-6h-2.08c-0.82,2.33-3.04,4-5.65,4c-3.31,0-6-2.69-6-6s2.69-6,6-6c1.66,0,3.14,0.69,4.22,1.78L13,11h7V4L17.65,6.35z"/>
@@ -451,7 +532,7 @@
                                           Data="M12,2C6.48,2,2,6.48,2,12s4.48,10,10,10s10-4.48,10-10S17.52,2,12,2z M13,17h-2v-6h2V17z M13,9h-2V7h2V9z"/>
                                 </Viewbox>
                                 <TextBlock Grid.Column="1" FontSize="12.5" Foreground="#041E49" TextWrapping="Wrap" VerticalAlignment="Center"
-                                           Text="¿Todavía no iniciaste sesión en Google? Usá la tarjeta «Abrir Mail si no está abierta la cuenta» (accounts.google.com) primero para entrar a Gmail, Drive, Docs o cualquier app de Google."/>
+                                           Text="{Binding GoogleAccountTipText}"/>
                             </Grid>
                         </Border>
 
@@ -560,12 +641,14 @@
                                 Padding="28" Margin="0,12,0,0"
                                 Visibility="{Binding HasAnyUserApps, Converter={StaticResource InverseBoolToVis}}">
                             <StackPanel HorizontalAlignment="Center">
-                                <TextBlock Text="No se encontraron aplicaciones para mostrar" FontSize="15" FontWeight="SemiBold"
-                                           Foreground="#1F1F1F" HorizontalAlignment="Center"/>
-                                <TextBlock Text="Probá borrar el filtro de búsqueda o pedile al administrador que habilite servicios en Configuración."
-                                           FontSize="13" Foreground="#5F6368" Margin="0,6,0,14" HorizontalAlignment="Center" TextWrapping="Wrap"/>
+                                <TextBlock Text="{Binding EmptyAppsTitle}" FontSize="15" FontWeight="SemiBold"
+                                           Foreground="#1F1F1F" HorizontalAlignment="Center" TextWrapping="Wrap" TextAlignment="Center"/>
+                                <TextBlock Text="{Binding EmptyAppsSubtitle}"
+                                           FontSize="13" Foreground="#5F6368" Margin="0,6,0,14" HorizontalAlignment="Center" TextWrapping="Wrap" TextAlignment="Center"/>
                                 <Button Content="Mostrar todas" Style="{StaticResource M3TonalButtonStyle}"
-                                        HorizontalAlignment="Center" Click="BtnClearUserSearch_Click"/>
+                                        HorizontalAlignment="Center"
+                                        Visibility="{Binding ShowClearUserSearchButton, Converter={StaticResource BoolToVis}}"
+                                        Click="BtnClearUserSearch_Click"/>
                             </StackPanel>
                         </Border>
                     </StackPanel>
@@ -715,6 +798,27 @@
                                 </StackPanel>
                                 <Button Grid.Column="1" Content="Reportar problema" Style="{StaticResource M3FilledButtonStyle}"
                                         VerticalAlignment="Center" Click="BtnOpenFeedback_Click"/>
+                            </Grid>
+                        </Border>
+
+                        <Border Background="White" CornerRadius="16" Padding="18" Margin="0,0,0,12" BorderBrush="#DDE3EA" BorderThickness="1">
+                            <Grid>
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*"/>
+                                    <ColumnDefinition Width="Auto"/>
+                                </Grid.ColumnDefinitions>
+                                <StackPanel Grid.Column="0" Margin="0,0,16,0">
+                                    <TextBlock Text="Actualizaciones de LockSuite" FontSize="15" FontWeight="SemiBold" Foreground="#1F1F1F"/>
+                                    <TextBlock Margin="0,6,0,0" FontSize="13" Foreground="#444746" TextWrapping="Wrap">
+                                        <Run Text="Versión instalada: "/><Run Text="{Binding AppVersionText, Mode=OneWay}" FontWeight="SemiBold"/>
+                                        <Run Text=" · Estado: "/><Run Text="{Binding UpdateStatusSummary, Mode=OneWay}" FontWeight="SemiBold"/>
+                                    </TextBlock>
+                                    <TextBlock Text="{Binding UpdateErrorText}" FontSize="12" Foreground="#C5221F" TextWrapping="Wrap"
+                                               Margin="0,4,0,0" Visibility="{Binding HasUpdateError, Converter={StaticResource BoolToVis}}"/>
+                                </StackPanel>
+                                <Button Grid.Column="1" Content="Buscar actualizaciones" Style="{StaticResource M3TonalButtonStyle}"
+                                        VerticalAlignment="Center" IsEnabled="{Binding CanCheckForUpdates}"
+                                        Click="BtnCheckUpdate_Click"/>
                             </Grid>
                         </Border>
                     </StackPanel>
@@ -868,17 +972,38 @@
                                                     <WrapPanel Grid.Row="3" Orientation="Horizontal" Margin="0,12,0,0">
                                                         <Button Content="{Binding ToggleText}" Height="30" Padding="12,0" Margin="0,0,8,0"
                                                                 FontSize="12" FontWeight="SemiBold" BorderThickness="0" Cursor="Hand"
+                                                                FocusVisualStyle="{x:Null}"
                                                                 Click="BtnServiceToggle_Click">
                                                             <Button.Style>
                                                                 <Style TargetType="Button">
                                                                     <Setter Property="Background" Value="#0B57D0"/>
                                                                     <Setter Property="Foreground" Value="White"/>
+                                                                    <Setter Property="BorderBrush" Value="Transparent"/>
+                                                                    <Setter Property="BorderThickness" Value="0"/>
                                                                     <Setter Property="Template">
                                                                         <Setter.Value>
                                                                             <ControlTemplate TargetType="Button">
-                                                                                <Border Background="{TemplateBinding Background}" CornerRadius="15" Padding="{TemplateBinding Padding}">
+                                                                                <Border x:Name="Bg" Background="{TemplateBinding Background}"
+                                                                                        BorderBrush="{TemplateBinding BorderBrush}"
+                                                                                        BorderThickness="{TemplateBinding BorderThickness}"
+                                                                                        CornerRadius="15" Padding="{TemplateBinding Padding}">
                                                                                     <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
                                                                                 </Border>
+                                                                                <ControlTemplate.Triggers>
+                                                                                    <Trigger Property="IsMouseOver" Value="True">
+                                                                                        <Setter TargetName="Bg" Property="Opacity" Value="0.88"/>
+                                                                                    </Trigger>
+                                                                                    <Trigger Property="IsPressed" Value="True">
+                                                                                        <Setter TargetName="Bg" Property="Opacity" Value="0.75"/>
+                                                                                    </Trigger>
+                                                                                    <Trigger Property="IsKeyboardFocused" Value="True">
+                                                                                        <Setter TargetName="Bg" Property="BorderBrush" Value="#041E49"/>
+                                                                                        <Setter TargetName="Bg" Property="BorderThickness" Value="2"/>
+                                                                                    </Trigger>
+                                                                                    <Trigger Property="IsEnabled" Value="False">
+                                                                                        <Setter TargetName="Bg" Property="Opacity" Value="0.55"/>
+                                                                                    </Trigger>
+                                                                                </ControlTemplate.Triggers>
                                                                             </ControlTemplate>
                                                                         </Setter.Value>
                                                                     </Setter>
@@ -907,11 +1032,12 @@
                                 <TextBlock FontSize="12" Foreground="#5F6368" TextWrapping="Wrap" Margin="0,0,0,10"
                                            Text="«ejemplo.com» habilita el sitio y sus subdominios; «=ejemplo.com» solo ese host exacto; «lh*.ejemplo.com» comodín en la primera etiqueta. Los paquetes de bloqueo tienen prioridad sobre todo lo permitido."/>
 
-                                <Border Background="White" BorderBrush="#DDE3EA" BorderThickness="1" CornerRadius="20" Margin="0,0,0,12" Padding="14,6">
+                                <Border Background="White" BorderBrush="#DDE3EA" BorderThickness="1" CornerRadius="20" Margin="0,0,0,12" Padding="14,6,8,6">
                                     <Grid>
                                         <Grid.ColumnDefinitions>
                                             <ColumnDefinition Width="Auto"/>
                                             <ColumnDefinition Width="*"/>
+                                            <ColumnDefinition Width="Auto"/>
                                         </Grid.ColumnDefinitions>
                                         <TextBlock Grid.Column="0" Text="🔍" FontSize="13" Foreground="#5F6368" VerticalAlignment="Center" Margin="0,0,8,0"/>
                                         <TextBox x:Name="TxtPackSearch" Grid.Column="1"
@@ -932,10 +1058,16 @@
                                                 </Style>
                                             </TextBlock.Style>
                                         </TextBlock>
+                                        <Button Grid.Column="2" Content="✕" Width="24" Height="24"
+                                                Background="Transparent" BorderThickness="0" Foreground="#5F6368" FontSize="12"
+                                                Cursor="Hand" ToolTip="Limpiar búsqueda" VerticalAlignment="Center"
+                                                Visibility="{Binding HasSearchQuery, Converter={StaticResource BoolToVis}}"
+                                                Click="BtnClearPackSearch_Click"/>
                                     </Grid>
                                 </Border>
 
-                                <ItemsControl ItemsSource="{Binding FilteredPacks}">
+                                <ItemsControl ItemsSource="{Binding FilteredPacks}"
+                                              Visibility="{Binding HasFilteredPacks, Converter={StaticResource BoolToVis}}">
                                     <ItemsControl.ItemTemplate>
                                         <DataTemplate>
                                             <Border CornerRadius="14" Padding="16" Margin="0,0,0,10" BorderThickness="1">
@@ -984,7 +1116,8 @@
                                                                   FontWeight="SemiBold" Cursor="Hand" Click="ChkPackToggle_Click"/>
                                                     </Grid>
 
-                                                    <Expander Grid.Row="1" Header="Ver dominios incluidos" Margin="0,10,0,0" Foreground="#444746">
+                                                    <Expander Grid.Row="1" Header="Ver dominios incluidos" Margin="0,10,0,0" Foreground="#444746"
+                                                              IsExpanded="{Binding IsExpanded, Mode=TwoWay}">
                                                         <ItemsControl ItemsSource="{Binding Domains}" Margin="10,6,0,0">
                                                             <ItemsControl.ItemTemplate>
                                                                 <DataTemplate>
@@ -1008,6 +1141,22 @@
                                         </DataTemplate>
                                     </ItemsControl.ItemTemplate>
                                 </ItemsControl>
+
+                                <!-- Empty state for filtered packs -->
+                                <Border Background="White" BorderBrush="#DDE3EA" BorderThickness="1" CornerRadius="14"
+                                        Padding="24" Margin="0,4,0,0"
+                                        Visibility="{Binding HasFilteredPacks, Converter={StaticResource InverseBoolToVis}}">
+                                    <StackPanel HorizontalAlignment="Center">
+                                        <TextBlock Text="No se encontraron paquetes ni dominios" FontSize="14.5" FontWeight="SemiBold"
+                                                   Foreground="#1F1F1F" HorizontalAlignment="Center"/>
+                                        <TextBlock Text="Probá modificar o limpiar el texto del buscador." FontSize="12.5"
+                                                   Foreground="#5F6368" Margin="0,4,0,12" HorizontalAlignment="Center"/>
+                                        <Button Content="Limpiar búsqueda" Style="{StaticResource M3TonalButtonStyle}"
+                                                HorizontalAlignment="Center"
+                                                Visibility="{Binding HasSearchQuery, Converter={StaticResource BoolToVis}}"
+                                                Click="BtnClearPackSearch_Click"/>
+                                    </StackPanel>
+                                </Border>
                             </StackPanel>
                         </ScrollViewer>
 
@@ -1032,45 +1181,58 @@
                             </Grid>
 
                             <Border Grid.Row="1" Background="White" CornerRadius="16" BorderBrush="#DDE3EA" BorderThickness="1">
-                                <ListView ItemsSource="{Binding RecentBlocked}" BorderThickness="0" Background="Transparent">
-                                    <ListView.View>
-                                        <GridView>
-                                            <GridViewColumn Header="Dominio Intentado" Width="400">
-                                                <GridViewColumn.CellTemplate>
-                                                    <DataTemplate>
-                                                        <StackPanel MaxWidth="380" Margin="0,4">
-                                                            <TextBlock Text="{Binding Domain}" FontWeight="SemiBold" FontFamily="Consolas" FontSize="13" Foreground="#1F1F1F"/>
-                                                            <TextBlock Text="{Binding Domain, Converter={StaticResource BlockedDomainNote}}"
-                                                                       FontSize="11.5" Foreground="#B06000" TextWrapping="Wrap" Margin="0,2,0,0">
-                                                                <TextBlock.Style>
-                                                                    <Style TargetType="TextBlock">
-                                                                        <Style.Triggers>
-                                                                            <Trigger Property="Text" Value="">
-                                                                                <Setter Property="Visibility" Value="Collapsed"/>
-                                                                            </Trigger>
-                                                                        </Style.Triggers>
-                                                                    </Style>
-                                                                </TextBlock.Style>
-                                                            </TextBlock>
-                                                        </StackPanel>
-                                                    </DataTemplate>
-                                                </GridViewColumn.CellTemplate>
-                                            </GridViewColumn>
-                                            <GridViewColumn Header="Hora" Width="125" DisplayMemberBinding="{Binding Timestamp, StringFormat='HH:mm:ss dd/MM'}"/>
-                                            <GridViewColumn Header="Intentos" Width="75" DisplayMemberBinding="{Binding Count}"/>
-                                            <GridViewColumn Header="Acción" Width="130">
-                                                <GridViewColumn.CellTemplate>
-                                                    <DataTemplate>
-                                                        <Button Content="✓ Permitir" Height="26" Padding="12,0"
-                                                                Background="#E6F4EA" Foreground="#137333" FontWeight="SemiBold"
-                                                                BorderThickness="0" Cursor="Hand"
-                                                                Click="BtnAllowBlocked_Click" Tag="{Binding Domain}"/>
-                                                    </DataTemplate>
-                                                </GridViewColumn.CellTemplate>
-                                            </GridViewColumn>
-                                        </GridView>
-                                    </ListView.View>
-                                </ListView>
+                                <Grid>
+                                    <ListView ItemsSource="{Binding RecentBlocked}" BorderThickness="0" Background="Transparent"
+                                              ScrollViewer.HorizontalScrollBarVisibility="Auto"
+                                              Visibility="{Binding HasRecentBlocked, Converter={StaticResource BoolToVis}}">
+                                        <ListView.View>
+                                            <GridView>
+                                                <GridViewColumn Header="Dominio Intentado" Width="320">
+                                                    <GridViewColumn.CellTemplate>
+                                                        <DataTemplate>
+                                                            <StackPanel MaxWidth="300" Margin="0,4">
+                                                                <TextBlock Text="{Binding Domain}" FontWeight="SemiBold" FontFamily="Consolas" FontSize="13" Foreground="#1F1F1F" TextWrapping="Wrap"/>
+                                                                <TextBlock Text="{Binding Domain, Converter={StaticResource BlockedDomainNote}}"
+                                                                           FontSize="11.5" Foreground="#B06000" TextWrapping="Wrap" Margin="0,2,0,0">
+                                                                    <TextBlock.Style>
+                                                                        <Style TargetType="TextBlock">
+                                                                            <Style.Triggers>
+                                                                                <Trigger Property="Text" Value="">
+                                                                                    <Setter Property="Visibility" Value="Collapsed"/>
+                                                                                </Trigger>
+                                                                            </Style.Triggers>
+                                                                        </Style>
+                                                                    </TextBlock.Style>
+                                                                </TextBlock>
+                                                            </StackPanel>
+                                                        </DataTemplate>
+                                                    </GridViewColumn.CellTemplate>
+                                                </GridViewColumn>
+                                                <GridViewColumn Header="Hora" Width="125" DisplayMemberBinding="{Binding Timestamp, Converter={StaticResource UtcToLocal}, StringFormat='HH:mm:ss dd/MM'}"/>
+                                                <GridViewColumn Header="Intentos" Width="70" DisplayMemberBinding="{Binding Count}"/>
+                                                <GridViewColumn Header="Acción" Width="110">
+                                                    <GridViewColumn.CellTemplate>
+                                                        <DataTemplate>
+                                                            <Button Content="✓ Permitir" Height="26" Padding="12,0"
+                                                                    Background="#E6F4EA" Foreground="#137333" FontWeight="SemiBold"
+                                                                    BorderThickness="0" Cursor="Hand"
+                                                                    Click="BtnAllowBlocked_Click" Tag="{Binding Domain}"/>
+                                                        </DataTemplate>
+                                                    </GridViewColumn.CellTemplate>
+                                                </GridViewColumn>
+                                            </GridView>
+                                        </ListView.View>
+                                    </ListView>
+
+                                    <StackPanel VerticalAlignment="Center" HorizontalAlignment="Center" Margin="28"
+                                                Visibility="{Binding HasRecentBlocked, Converter={StaticResource InverseBoolToVis}}">
+                                        <TextBlock Text="Todavía no hay dominios bloqueados registrados" FontSize="15" FontWeight="SemiBold"
+                                                   Foreground="#1F1F1F" HorizontalAlignment="Center"/>
+                                        <TextBlock Text="Cuando el filtro bloquee un intento de conexión (con Modo Aprendizaje activo), aparecerá aquí para que puedas revisarlo."
+                                                   FontSize="12.5" Foreground="#5F6368" Margin="0,6,0,0" TextWrapping="Wrap"
+                                                   TextAlignment="Center" MaxWidth="460"/>
+                                    </StackPanel>
+                                </Grid>
                             </Border>
                         </Grid>
 
@@ -1149,7 +1311,9 @@
                                         <StackPanel>
                                             <TextBlock Text="Consultas DNS" FontSize="12" Foreground="#5F6368"/>
                                             <TextBlock Text="{Binding TotalQueries}" FontSize="24" FontWeight="Bold" Foreground="#137333" Margin="0,4,0,0"/>
-                                            <TextBlock Text="{Binding AllowedQueries, StringFormat='Permitidas: {0}'}" FontSize="11.5" Foreground="#5F6368" Margin="0,2,0,0"/>
+                                            <TextBlock FontSize="11.5" Foreground="#5F6368" Margin="0,2,0,0" TextWrapping="Wrap">
+                                                <Run Text="Permitidas: "/><Run Text="{Binding AllowedQueries, Mode=OneWay}"/><Run Text=" · Bloqueadas: "/><Run Text="{Binding BlockedQueries, Mode=OneWay}"/>
+                                            </TextBlock>
                                         </StackPanel>
                                     </Border>
                                 </UniformGrid>
@@ -1159,7 +1323,8 @@
                                     <StackPanel>
                                         <TextBlock Text="Políticas de Red" FontSize="15" FontWeight="SemiBold" Foreground="#1F1F1F"/>
                                         <CheckBox IsChecked="{Binding FailClosed}" Content="Modo Fail-Closed (Mantener red bloqueada si el servicio no corre)"
-                                                  Margin="0,12,0,8" IsEnabled="False"/>
+                                                  Margin="0,12,0,8" IsEnabled="False" ToolTipService.ShowOnDisabled="True"
+                                                  ToolTip="La política Fail-Closed es obligatoria por seguridad: si el servicio o los filtros WFP fallan, el tráfico permanece bloqueado para evitar fugas."/>
                                         <CheckBox IsChecked="{Binding LearningMode}" Content="Modo Aprendizaje (Registrar dominios bloqueados para aprobación)"
                                                   Margin="0,0,0,8" Cursor="Hand" Click="ChkLearningMode_Click"/>
                                         <CheckBox x:Name="ChkAllowLocalNetwork" IsChecked="{Binding AllowLocalNetwork}"
@@ -1199,6 +1364,44 @@
                                         </Grid>
                                         <Button Content="Verificar Estado de Filtros WFP" Style="{StaticResource M3OutlinedButtonStyle}"
                                                 HorizontalAlignment="Left" Click="BtnTestWfp_Click"/>
+                                    </StackPanel>
+                                </Border>
+
+                                <!-- Actualizaciones de LockSuite -->
+                                <Border Background="White" CornerRadius="16" Padding="18" Margin="0,0,0,14" BorderBrush="#DDE3EA" BorderThickness="1">
+                                    <StackPanel>
+                                        <TextBlock Text="Actualizaciones de LockSuite" FontSize="15" FontWeight="SemiBold" Foreground="#1F1F1F" Margin="0,0,0,10"/>
+                                        <Grid Margin="0,0,0,6">
+                                            <Grid.ColumnDefinitions><ColumnDefinition Width="190"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+                                            <TextBlock Grid.Column="0" Text="Versión instalada (UI):" Foreground="#5F6368"/>
+                                            <TextBlock Grid.Column="1" Text="{Binding AppVersionText}" FontWeight="Medium"/>
+                                        </Grid>
+                                        <Grid Margin="0,0,0,6">
+                                            <Grid.ColumnDefinitions><ColumnDefinition Width="190"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+                                            <TextBlock Grid.Column="0" Text="Versión del servicio:" Foreground="#5F6368"/>
+                                            <TextBlock Grid.Column="1" Text="{Binding ServiceVersionText}" FontWeight="Medium"/>
+                                        </Grid>
+                                        <Border Background="#FEF7E0" BorderBrush="#FDD663" BorderThickness="1" CornerRadius="10" Padding="10,8" Margin="0,4,0,8"
+                                                Visibility="{Binding IsVersionMismatch, Converter={StaticResource BoolToVis}}">
+                                            <TextBlock Text="{Binding VersionMismatchWarningText}" FontSize="12" Foreground="#7A4F01" TextWrapping="Wrap"/>
+                                        </Border>
+                                        <Grid Margin="0,0,0,6">
+                                            <Grid.ColumnDefinitions><ColumnDefinition Width="190"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+                                            <TextBlock Grid.Column="0" Text="Estado:" Foreground="#5F6368"/>
+                                            <TextBlock Grid.Column="1" Text="{Binding UpdateStatusSummary}" FontWeight="SemiBold" Foreground="#1F1F1F" TextWrapping="Wrap"/>
+                                        </Grid>
+                                        <Grid Margin="0,0,0,6">
+                                            <Grid.ColumnDefinitions><ColumnDefinition Width="190"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+                                            <TextBlock Grid.Column="0" Text="Última comprobación:" Foreground="#5F6368"/>
+                                            <TextBlock Grid.Column="1" Text="{Binding UpdateLastCheckText}" Foreground="#444746"/>
+                                        </Grid>
+                                        <TextBlock Text="{Binding UpdateErrorText}" FontSize="12" Foreground="#C5221F" TextWrapping="Wrap" Margin="0,2,0,8"
+                                                   Visibility="{Binding HasUpdateError, Converter={StaticResource BoolToVis}}"/>
+                                        <Button x:Name="BtnCheckUpdate" Content="Buscar e instalar actualización"
+                                                Style="{StaticResource M3TonalButtonStyle}"
+                                                HorizontalAlignment="Left" Margin="0,6,0,0"
+                                                IsEnabled="{Binding CanCheckForUpdates}"
+                                                Click="BtnCheckUpdate_Click"/>
                                     </StackPanel>
                                 </Border>
 

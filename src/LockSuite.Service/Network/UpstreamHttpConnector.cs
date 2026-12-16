@@ -17,6 +17,9 @@ namespace LockSuite.Service.Network;
 /// </summary>
 internal static class UpstreamHttpConnector
 {
+    internal static TimeSpan PerIpConnectTimeout { get; set; } = TimeSpan.FromSeconds(5);
+    internal static Func<IPAddress, int, CancellationToken, ValueTask<Stream>>? ConnectTcpOverride { get; set; }
+
     public static async ValueTask<Stream> ConnectAsync(
         SocketsHttpConnectionContext context,
         Func<string, bool> isAllowedHost,
@@ -30,13 +33,18 @@ internal static class UpstreamHttpConnector
             throw new HttpRequestException($"Host de {hostLabel} no permitido: {host}");
         }
 
-        IReadOnlyList<IPAddress> ips = Array.Empty<IPAddress>();
+        IReadOnlyList<IPAddress> ips;
         if (dnsResolver != null)
         {
             ips = await dnsResolver.ResolveUpstreamIpsAsync(host, ct);
+            if (ips.Count == 0)
+            {
+                // No caer a System.Net.Dns.GetHostAddressesAsync cuando hay DnsResolver:
+                // vía NRPT consultaría al propio resolutor local y contaminaría LearningManager.
+                throw new HttpRequestException($"No se pudo resolver el host de {hostLabel} '{host}' vía DNS upstream.");
+            }
         }
-
-        if (ips.Count == 0)
+        else
         {
             try
             {
@@ -51,28 +59,54 @@ internal static class UpstreamHttpConnector
         Exception? lastEx = null;
         foreach (var rawIp in ips)
         {
+            ct.ThrowIfCancellationRequested();
+
             if (DnsResolver.IsPrivateOrSpecialIp(rawIp))
             {
                 continue;
             }
 
-            Socket? socket = null;
             try
             {
-                socket = new Socket(rawIp.AddressFamily, SocketType.Stream, ProtocolType.Tcp)
+                using var perIpCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                perIpCts.CancelAfter(PerIpConnectTimeout);
+
+                if (ConnectTcpOverride != null)
                 {
-                    NoDelay = true
-                };
-                await socket.ConnectAsync(new IPEndPoint(rawIp, context.DnsEndPoint.Port), ct);
-                return new NetworkStream(socket, ownsSocket: true);
+                    return await ConnectTcpOverride(rawIp, context.DnsEndPoint.Port, perIpCts.Token).ConfigureAwait(false);
+                }
+
+                return await ConnectTcpSocketAsync(rawIp, context.DnsEndPoint.Port, perIpCts.Token).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested)
+            {
+                throw;
             }
             catch (Exception ex)
             {
                 lastEx = ex;
-                try { socket?.Dispose(); } catch { }
             }
         }
 
         throw new HttpRequestException($"No se pudo conectar a ningún endpoint público válido para '{host}'.", lastEx);
+    }
+
+    private static async ValueTask<Stream> ConnectTcpSocketAsync(IPAddress rawIp, int port, CancellationToken perIpToken)
+    {
+        Socket? socket = null;
+        try
+        {
+            socket = new Socket(rawIp.AddressFamily, SocketType.Stream, ProtocolType.Tcp)
+            {
+                NoDelay = true
+            };
+            await socket.ConnectAsync(new IPEndPoint(rawIp, port), perIpToken).ConfigureAwait(false);
+            return new NetworkStream(socket, ownsSocket: true);
+        }
+        catch
+        {
+            try { socket?.Dispose(); } catch { }
+            throw;
+        }
     }
 }

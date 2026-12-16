@@ -1,5 +1,9 @@
 using System;
+using System.Collections.Generic;
 using System.IO;
+using System.Linq;
+using System.Threading.Tasks;
+using LockSuite.Core;
 using LockSuite.Service.Config;
 using Microsoft.Extensions.Logging.Abstractions;
 using Xunit;
@@ -415,5 +419,156 @@ public class ConfigManagerTests : IDisposable
         string backupContent = File.ReadAllText(manager.BackupTextPath);
         Assert.Contains("auto-respaldo.com", backupContent);
         Assert.Contains("www.google.com", backupContent);
+    }
+
+    [Fact]
+    public void AddBlockedDomain_AddsToCustomBlockedPack_OverridesAllow_AndRevokesDynamicIps()
+    {
+        var manager = new ConfigManager(NullLogger<ConfigManager>.Instance, _tempConfigFile);
+        Assert.True(manager.AddDomain("compartido-test.com"));
+        Assert.True(manager.IsAllowed("compartido-test.com"));
+
+        var revokes = new List<bool>();
+        manager.ConfigChangedDetailed += (_, revoke) => revokes.Add(revoke);
+
+        Assert.True(manager.AddBlockedDomain("compartido-test.com", out string? err));
+        Assert.Null(err);
+        Assert.False(manager.IsAllowed("compartido-test.com"));
+        Assert.True(manager.IsHardBlocked("compartido-test.com"));
+        Assert.Equal(new[] { true }, revokes);
+
+        var blockPack = manager.CurrentConfig.Packs.Find(p => !p.BuiltIn && p.Blocks && p.Name == DomainBackupText.CustomBlockedPackName);
+        Assert.NotNull(blockPack);
+        Assert.True(blockPack!.Enabled);
+        Assert.Contains("compartido-test.com", blockPack.Domains);
+
+        var reload = new ConfigManager(NullLogger<ConfigManager>.Instance, _tempConfigFile);
+        Assert.False(reload.IsAllowed("compartido-test.com"));
+        Assert.True(reload.IsHardBlocked("compartido-test.com"));
+
+        Assert.False(manager.AddBlockedDomain("com", out string? invalidErr));
+        Assert.False(string.IsNullOrWhiteSpace(invalidErr));
+    }
+
+    [Fact]
+    public void AddDomain_WhenExcludedOnlyInDisabledBuiltInPack_AddsToActivePersonalizados()
+    {
+        var manager = new ConfigManager(NullLogger<ConfigManager>.Instance, _tempConfigFile);
+        // "Google Docs" está deshabilitado por defecto; excluir "docs.google.com" y desactivar "Google Drive"
+        manager.TogglePack("Google Drive", false);
+        Assert.True(manager.RemoveDomain("docs.google.com"));
+
+        // Desactivar Personalizados si existía para verificar que AddDomain lo reactiva
+        Assert.True(manager.AddDomain("previo-personal.com"));
+        manager.TogglePack(Presets.CustomPackName, false);
+        Assert.False(manager.IsAllowed("previo-personal.com"));
+
+        Assert.True(manager.AddDomain("docs.google.com"));
+        Assert.True(manager.IsAllowed("docs.google.com"));
+
+        var custom = manager.CurrentConfig.Packs.Find(p => !p.BuiltIn && !p.Blocks && p.Name == Presets.CustomPackName);
+        Assert.NotNull(custom);
+        Assert.True(custom!.Enabled);
+        Assert.Contains("docs.google.com", custom.Domains);
+
+        var docs = manager.CurrentConfig.Packs.Find(p => p.Id == Presets.IdGoogleDocs)!;
+        Assert.False(docs.Enabled);
+        Assert.Contains("docs.google.com", docs.Excluded);
+    }
+
+    [Fact]
+    public void LoadOrCreateDefault_CorruptJson_PreservesCorruptCopyAndRecoversFromBackupText()
+    {
+        string tempDir = Path.Combine(Path.GetTempPath(), "locksuite_corrupt_" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(tempDir);
+        string cfgPath = Path.Combine(tempDir, "whitelist.json");
+
+        try
+        {
+            var initial = new ConfigManager(NullLogger<ConfigManager>.Instance, cfgPath);
+            Assert.True(initial.AddDomain("rescatado-backup.org"));
+            Assert.True(initial.AddBlockedDomain("prohibido-backup.org"));
+
+            // Corromper whitelist.json
+            File.WriteAllText(cfgPath, "{ json-corrupto-sin-cierre");
+
+            var recovered = new ConfigManager(NullLogger<ConfigManager>.Instance, cfgPath);
+            Assert.True(recovered.IsAllowed("rescatado-backup.org"));
+            Assert.False(recovered.IsAllowed("prohibido-backup.org"));
+            Assert.True(recovered.IsHardBlocked("prohibido-backup.org"));
+
+            var corruptCopies = Directory.GetFiles(tempDir, "whitelist.json.corrupt.*");
+            Assert.NotEmpty(corruptCopies);
+        }
+        finally
+        {
+            try { Directory.Delete(tempDir, recursive: true); } catch { }
+        }
+    }
+
+    [Fact]
+    public void Mutations_WhenDiskSaveFails_DoNotMutateMemoryOrSnapshot()
+    {
+        string tempDir = Path.Combine(Path.GetTempPath(), "locksuite_ro_" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(tempDir);
+        string cfgPath = Path.Combine(tempDir, "whitelist.json");
+
+        try
+        {
+            var manager = new ConfigManager(NullLogger<ConfigManager>.Instance, cfgPath);
+            int changedCount = 0;
+            manager.ConfigChanged += _ => changedCount++;
+
+            // Bloquear reemplazo de whitelist.json manteniendo un handle exclusivo abierto sobre él en Windows,
+            // o creando un directorio en _configPath + ".tmp" para que FileStream(Create) sobre tempFile falle.
+            string tmpBlockerDir = cfgPath + ".tmp";
+            Directory.CreateDirectory(tmpBlockerDir);
+
+            Assert.ThrowsAny<Exception>(() => manager.SetAllowLocalNetwork(true));
+            Assert.False(manager.AllowLocalNetwork);
+            Assert.Equal(0, changedCount);
+
+            Assert.ThrowsAny<Exception>(() => manager.TogglePack("Gmail", false));
+            Assert.True(manager.IsAllowed("mail.google.com"));
+            Assert.Equal(0, changedCount);
+
+            Assert.False(manager.AddDomain("no-guardado.com", null, out string? err));
+            Assert.False(string.IsNullOrWhiteSpace(err));
+            Assert.False(manager.IsAllowed("no-guardado.com"));
+            Assert.Equal(0, changedCount);
+        }
+        finally
+        {
+            try { Directory.Delete(tempDir, recursive: true); } catch { }
+        }
+    }
+
+    [Fact]
+    public void GetDiagnosticsSnapshot_ReturnsIsolatedClone()
+    {
+        var manager = new ConfigManager(NullLogger<ConfigManager>.Instance, _tempConfigFile);
+        var snap = manager.GetDiagnosticsSnapshot();
+        snap.Packs.Clear();
+        snap.AllowLocalNetwork = !manager.AllowLocalNetwork;
+
+        Assert.NotEmpty(manager.CurrentConfig.Packs);
+        Assert.False(manager.AllowLocalNetwork);
+    }
+
+    [Fact]
+    public async Task ConcurrentAllowLocalNetwork_DiskAndLastEventMatch()
+    {
+        var manager = new ConfigManager(NullLogger<ConfigManager>.Instance, _tempConfigFile);
+        bool? lastEventValue = null;
+        manager.ConfigChanged += cfg => lastEventValue = cfg.AllowLocalNetwork;
+
+        var tasks = Enumerable.Range(0, 20)
+            .Select(i => Task.Run(() => manager.SetAllowLocalNetwork(i % 2 == 0)))
+            .ToArray();
+        await Task.WhenAll(tasks);
+
+        var reloaded = new ConfigManager(NullLogger<ConfigManager>.Instance, _tempConfigFile);
+        Assert.Equal(reloaded.AllowLocalNetwork, manager.AllowLocalNetwork);
+        Assert.Equal(reloaded.AllowLocalNetwork, lastEventValue);
     }
 }

@@ -29,7 +29,7 @@ public sealed class LearningManager : IDisposable
     private readonly List<BlockedDomainEvent> _events = new();
     private readonly Timer _flushTimer;
     private volatile bool _dirty;
-    private bool _disposed;
+    private int _disposed;
 
     public LearningManager(ILogger<LearningManager> logger, string? customLogPath = null)
     {
@@ -50,11 +50,14 @@ public sealed class LearningManager : IDisposable
 
     public void RecordBlocked(string domain, string? clientIp = null)
     {
-        if (string.IsNullOrWhiteSpace(domain)) return;
-        domain = domain.Trim().ToLowerInvariant();
+        if (Volatile.Read(ref _disposed) != 0) return;
+        domain = DomainMatcher.Normalize(domain);
+        if (domain.Length == 0) return;
 
         lock (_lock)
         {
+            if (Volatile.Read(ref _disposed) != 0) return;
+
             int idx = _events.FindIndex(e => string.Equals(e.Domain, domain, StringComparison.OrdinalIgnoreCase));
             if (idx >= 0)
             {
@@ -92,9 +95,21 @@ public sealed class LearningManager : IDisposable
 
     public IReadOnlyList<BlockedDomainEvent> GetRecent(int count = 100)
     {
+        if (count <= 0) return Array.Empty<BlockedDomainEvent>();
+
         lock (_lock)
         {
-            return _events.OrderByDescending(e => e.Timestamp).Take(count).ToList();
+            return _events
+                .OrderByDescending(e => e.Timestamp)
+                .Take(count)
+                .Select(e => new BlockedDomainEvent
+                {
+                    Domain = e.Domain,
+                    Timestamp = e.Timestamp,
+                    ClientIp = e.ClientIp,
+                    Count = e.Count
+                })
+                .ToList();
         }
     }
 
@@ -103,8 +118,7 @@ public sealed class LearningManager : IDisposable
         lock (_lock)
         {
             _events.Clear();
-            _dirty = false;
-            SaveToDiskNoLock();
+            _dirty = !SaveToDiskNoLock();
         }
         _logger.LogInformation("Historial de dominios bloqueados vaciado");
     }
@@ -115,8 +129,10 @@ public sealed class LearningManager : IDisposable
         lock (_lock)
         {
             if (!_dirty) return;
-            SaveToDiskNoLock();
-            _dirty = false;
+            if (SaveToDiskNoLock())
+            {
+                _dirty = false;
+            }
         }
     }
 
@@ -130,7 +146,28 @@ public sealed class LearningManager : IDisposable
                 var items = JsonSerializer.Deserialize<List<BlockedDomainEvent>>(json);
                 if (items is not null)
                 {
-                    _events.AddRange(items.Take(MaxEntries));
+                    var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                    var normalizedItems = new List<BlockedDomainEvent>();
+
+                    foreach (var item in items
+                        .Where(i => i is not null && !string.IsNullOrWhiteSpace(i.Domain))
+                        .OrderByDescending(i => i.Timestamp))
+                    {
+                        string norm = DomainMatcher.Normalize(item.Domain);
+                        if (norm.Length == 0 || !seen.Add(norm)) continue;
+
+                        normalizedItems.Add(new BlockedDomainEvent
+                        {
+                            Domain = norm,
+                            Timestamp = item.Timestamp,
+                            ClientIp = string.IsNullOrWhiteSpace(item.ClientIp) ? "127.0.0.1" : item.ClientIp,
+                            Count = item.Count > 0 ? item.Count : 1
+                        });
+
+                        if (normalizedItems.Count >= MaxEntries) break;
+                    }
+
+                    _events.AddRange(normalizedItems);
                 }
             }
         }
@@ -140,7 +177,7 @@ public sealed class LearningManager : IDisposable
         }
     }
 
-    private void SaveToDiskNoLock()
+    private bool SaveToDiskNoLock()
     {
         try
         {
@@ -154,18 +191,32 @@ public sealed class LearningManager : IDisposable
             string temp = _logFilePath + ".tmp";
             File.WriteAllText(temp, json);
             File.Move(temp, _logFilePath, overwrite: true);
+            return true;
         }
         catch (Exception ex)
         {
             _logger.LogWarning(ex, "Error al guardar bloqueados recientes en {Path}", _logFilePath);
+            return false;
         }
     }
 
     public void Dispose()
     {
-        if (_disposed) return;
-        _disposed = true;
-        try { _flushTimer.Dispose(); } catch { }
-        Flush();
+        if (Interlocked.Exchange(ref _disposed, 1) != 0) return;
+        try
+        {
+            using var timerDone = new ManualResetEvent(false);
+            if (_flushTimer.Dispose(timerDone))
+            {
+                timerDone.WaitOne(TimeSpan.FromSeconds(2));
+            }
+        }
+        catch { }
+
+        try
+        {
+            Flush();
+        }
+        catch { }
     }
 }

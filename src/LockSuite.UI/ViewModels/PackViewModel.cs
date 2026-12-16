@@ -11,6 +11,8 @@ public sealed class PackViewModel : ViewModelBase
     private bool _builtIn;
     private bool _blocks;
     private string? _id;
+    private bool _isExpanded;
+    private bool _isOpenUrlBlocked;
 
     /// <summary>Id del preset de fabrica (null en paquetes creados por el tutor).</summary>
     public string? Id
@@ -89,6 +91,24 @@ public sealed class PackViewModel : ViewModelBase
         }
     }
 
+    public bool IsExpanded
+    {
+        get => _isExpanded;
+        set => SetProperty(ref _isExpanded, value);
+    }
+
+    public bool IsOpenUrlBlocked
+    {
+        get => _isOpenUrlBlocked;
+        set
+        {
+            if (SetProperty(ref _isOpenUrlBlocked, value))
+            {
+                OnPropertyChanged(nameof(CanOpen));
+            }
+        }
+    }
+
     public ObservableCollection<string> Domains { get; } = new();
 
     /// <summary>Dominios del preset que el tutor quito a mano (solo paquetes de fabrica).</summary>
@@ -118,8 +138,8 @@ public sealed class PackViewModel : ViewModelBase
 
     public string OpenUrl => Preset?.OpenUrl ?? "";
 
-    /// <summary>El boton "Abrir" solo tiene sentido si el servicio esta permitido.</summary>
-    public bool CanOpen => Enabled && !string.IsNullOrEmpty(OpenUrl);
+    /// <summary>El boton "Abrir" solo tiene sentido si el servicio esta permitido y su URL no esta bloqueada.</summary>
+    public bool CanOpen => Enabled && !string.IsNullOrEmpty(OpenUrl) && !IsOpenUrlBlocked;
 
     public string StateText => Blocks
         ? (Enabled ? "Bloqueo activo" : "Bloqueo desactivado")
@@ -149,24 +169,47 @@ public sealed class PackViewModel : ViewModelBase
         return pack;
     }
 
+    public void SyncFrom(DomainPack pack)
+    {
+        Id = pack.Id;
+        Name = pack.Name;
+        Enabled = pack.Enabled;
+        BuiltIn = pack.BuiltIn;
+        Blocks = pack.Blocks;
+
+        SyncStringCollection(Domains, pack.Domains);
+        SyncStringCollection(Excluded, pack.Excluded);
+        OnPropertyChanged(nameof(DomainSummary));
+    }
+
+    private static void SyncStringCollection(ObservableCollection<string> target, System.Collections.Generic.List<string>? source)
+    {
+        var items = source ?? new System.Collections.Generic.List<string>();
+        if (target.Count == items.Count)
+        {
+            bool identical = true;
+            for (int i = 0; i < items.Count; i++)
+            {
+                if (!string.Equals(target[i], items[i], System.StringComparison.Ordinal))
+                {
+                    identical = false;
+                    break;
+                }
+            }
+            if (identical) return;
+        }
+
+        target.Clear();
+        foreach (var item in items)
+        {
+            target.Add(item);
+        }
+    }
+
     public static PackViewModel FromModel(DomainPack pack)
     {
-        var vm = new PackViewModel
-        {
-            Id = pack.Id,
-            Name = pack.Name,
-            Enabled = pack.Enabled,
-            BuiltIn = pack.BuiltIn,
-            Blocks = pack.Blocks
-        };
-        foreach (var d in pack.Domains ?? new System.Collections.Generic.List<string>())
-        {
-            vm.Domains.Add(d);
-        }
-        foreach (var d in pack.Excluded ?? new System.Collections.Generic.List<string>())
-        {
-            vm.Excluded.Add(d);
-        }
+        var vm = new PackViewModel();
+        vm.SyncFrom(pack);
         return vm;
     }
 }

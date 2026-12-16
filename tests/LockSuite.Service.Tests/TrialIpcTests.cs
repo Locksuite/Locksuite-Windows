@@ -1,6 +1,8 @@
 using System;
 using System.IO;
 using System.Text.Json;
+using System.Threading;
+using System.Threading.Tasks;
 using LockSuite.Core;
 using LockSuite.Service.Config;
 using LockSuite.Service.Dns;
@@ -100,9 +102,19 @@ public class TrialIpcTests : IDisposable
         Assert.Equal("Active", _trialManager.GetStatus().State);
     }
 
+    private sealed class StubTrialProcess : TrialManager.ITrialProcess
+    {
+        public int ExitCode => 0;
+        public Task WaitForExitAsync(CancellationToken ct = default) => Task.CompletedTask;
+        public void Dispose() { }
+    }
+
     [Fact]
     public void DecideTrial_Remove_WithoutTutorLock_AllowedAfterExpiry()
     {
+        _trialManager.UninstallerPathProvider = () => @"C:\fake\unins000.exe";
+        _trialManager.ProcessStarterOverride = _ => new StubTrialProcess();
+
         // Al expirar (estado AwaitingDecision), si no exige tutorlock, el usuario puede quitar sin auth.
         _trialManager.StartTrial(10, TrialEndAction.Prompt, requireTutorToRemove: false, startUtc: DateTimeOffset.UtcNow.AddMinutes(-15));
         var resp = _server.ProcessRequest(new IpcRequest
@@ -110,8 +122,24 @@ public class TrialIpcTests : IDisposable
             Command = "DecideTrial",
             Payload = JsonSerializer.Serialize(new TrialDecisionDto { Keep = false })
         });
-        Assert.True(resp.Success);
+        Assert.True(resp.Success, resp.ErrorMessage);
         Assert.Equal("Removing", _trialManager.GetStatus().State);
+    }
+
+    [Fact]
+    public void DecideTrial_WhenUninstallerMissing_ReturnsFailureAndRevertsState()
+    {
+        _trialManager.UninstallerPathProvider = () => null;
+        _trialManager.StartTrial(10, TrialEndAction.Prompt, requireTutorToRemove: false, startUtc: DateTimeOffset.UtcNow.AddMinutes(-15));
+
+        var resp = _server.ProcessRequest(new IpcRequest
+        {
+            Command = "DecideTrial",
+            Payload = JsonSerializer.Serialize(new TrialDecisionDto { Keep = false })
+        });
+
+        Assert.False(resp.Success);
+        Assert.Equal("AwaitingDecision", _trialManager.GetStatus().State);
     }
 
     [Fact]

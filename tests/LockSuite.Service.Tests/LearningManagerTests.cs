@@ -1,5 +1,8 @@
 using System;
+using System.Collections.Generic;
 using System.IO;
+using System.Text.Json;
+using LockSuite.Core;
 using LockSuite.Service.Learning;
 using Microsoft.Extensions.Logging.Abstractions;
 using Xunit;
@@ -88,5 +91,87 @@ public class LearningManagerTests : IDisposable
         Assert.Equal(200, recent.Count);
         Assert.Contains(recent, e => e.Domain == "primero.com" && e.Count == 2);
         Assert.DoesNotContain(recent, e => e.Domain == "dom001.com");
+    }
+
+    [Fact]
+    public void GetRecent_ReturnsDefensiveClones()
+    {
+        using var manager = new LearningManager(NullLogger<LearningManager>.Instance, _tempLogFile);
+        manager.RecordBlocked("clonado.com", "10.0.0.5");
+
+        var first = manager.GetRecent();
+        Assert.Single(first);
+        first[0].Domain = "mutado.com";
+        first[0].Count = 999;
+
+        var second = manager.GetRecent();
+        Assert.Single(second);
+        Assert.Equal("clonado.com", second[0].Domain);
+        Assert.Equal(1, second[0].Count);
+    }
+
+    [Fact]
+    public void RecordBlocked_NormalizesTrailingDotAndCase()
+    {
+        using var manager = new LearningManager(NullLogger<LearningManager>.Instance, _tempLogFile);
+        manager.RecordBlocked("  Example.COM. ");
+        manager.RecordBlocked("example.com");
+
+        var recent = manager.GetRecent();
+        Assert.Single(recent);
+        Assert.Equal("example.com", recent[0].Domain);
+        Assert.Equal(2, recent[0].Count);
+    }
+
+    [Fact]
+    public void LoadFromDisk_FiltersNullOrEmpty_DeduplicatesCaseInsensitive_AndOrdersDescending()
+    {
+        var tOld = new DateTimeOffset(2026, 1, 1, 10, 0, 0, TimeSpan.Zero);
+        var tMid = new DateTimeOffset(2026, 1, 1, 11, 0, 0, TimeSpan.Zero);
+        var tNew = new DateTimeOffset(2026, 1, 1, 12, 0, 0, TimeSpan.Zero);
+
+        var raw = new List<BlockedDomainEvent?>
+        {
+            null,
+            new BlockedDomainEvent { Domain = "   ", Timestamp = tNew },
+            new BlockedDomainEvent { Domain = "DUP.COM.", Timestamp = tOld, Count = 1 },
+            new BlockedDomainEvent { Domain = "otro.com", Timestamp = tMid, Count = 3 },
+            new BlockedDomainEvent { Domain = "dup.com", Timestamp = tNew, Count = 5 }
+        };
+        File.WriteAllText(_tempLogFile, JsonSerializer.Serialize(raw));
+
+        using var manager = new LearningManager(NullLogger<LearningManager>.Instance, _tempLogFile);
+        var recent = manager.GetRecent();
+
+        Assert.Equal(2, recent.Count);
+        Assert.Equal("dup.com", recent[0].Domain);
+        Assert.Equal(5, recent[0].Count);
+        Assert.Equal("otro.com", recent[1].Domain);
+    }
+
+    [Fact]
+    public void Flush_WhenSaveFails_KeepsDirtyAndPersistsOnRetry()
+    {
+        string blockerDir = _tempLogFile + ".tmp";
+        try
+        {
+            using var manager = new LearningManager(NullLogger<LearningManager>.Instance, _tempLogFile);
+            manager.RecordBlocked("pendiente.com");
+
+            // Bloquear temp file con un directorio para simular fallo de E/S en disco
+            Directory.CreateDirectory(blockerDir);
+            manager.Flush();
+            Assert.False(File.Exists(_tempLogFile));
+
+            // Quitar bloqueo y reintentar Flush -> debe persistir porque _dirty siguió true
+            Directory.Delete(blockerDir);
+            manager.Flush();
+            Assert.True(File.Exists(_tempLogFile));
+            Assert.Contains("pendiente.com", File.ReadAllText(_tempLogFile));
+        }
+        finally
+        {
+            try { if (Directory.Exists(blockerDir)) Directory.Delete(blockerDir, true); } catch { }
+        }
     }
 }

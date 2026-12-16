@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 
 namespace LockSuite.Core;
 
@@ -47,8 +48,18 @@ public static class DomainMatcher
         "com.cl", "gob.cl",
         "com.pe", "org.pe", "gob.pe", "edu.pe",
         "com.uy", "org.uy", "gub.uy", "edu.uy",
-        "com.ve", "com.ec", "com.py", "com.bo", "com.pa", "com.do",
-        "com.gt", "com.sv", "com.hn", "com.ni", "com.cr", "com.pr",
+        "com.ve", "gob.ve", "edu.ve", "org.ve",
+        "com.ec", "gob.ec", "edu.ec", "org.ec",
+        "com.py", "gob.py",
+        "com.bo", "gob.bo", "edu.bo", "org.bo",
+        "com.pa", "gob.pa",
+        "com.do", "gob.do",
+        "com.gt", "gob.gt",
+        "com.sv", "gob.sv",
+        "com.hn", "gob.hn",
+        "com.ni", "gob.ni",
+        "com.cr", "go.cr",
+        "com.pr",
         // Australia / NZ / SA
         "com.au", "net.au", "org.au", "edu.au", "gov.au", "asn.au", "id.au",
         "co.nz", "net.nz", "org.nz", "govt.nz", "ac.nz", "school.nz",
@@ -65,13 +76,48 @@ public static class DomainMatcher
         "com.ua", "org.ua", "net.ua", "edu.ua", "gov.ua"
     };
 
-    /// <summary>Normaliza un host: minusculas, sin espacios, sin punto final.</summary>
+    private static readonly IdnMapping Idn = new();
+
+    /// <summary>Normaliza un host: minusculas, sin espacios, sin puntos finales y etiquetas IDN en Punycode.</summary>
     public static string Normalize(string? host)
     {
         if (string.IsNullOrWhiteSpace(host)) return string.Empty;
-        var h = host.Trim().ToLowerInvariant();
-        if (h.EndsWith(".", StringComparison.Ordinal)) h = h[..^1];
-        return h;
+        var h = host.Trim().TrimEnd('.').ToLowerInvariant();
+        if (h.Length == 0) return string.Empty;
+        if (!ContainsNonAscii(h)) return h;
+
+        string prefix = "";
+        string body = h;
+        if (h.StartsWith("=", StringComparison.Ordinal)) { prefix = "="; body = h[1..]; }
+        else if (h.StartsWith("*.", StringComparison.Ordinal)) { prefix = "*."; body = h[2..]; }
+        else if (h.StartsWith(".", StringComparison.Ordinal)) { prefix = "."; body = h[1..]; }
+
+        if (body.Length == 0) return h;
+
+        var labels = body.Split('.');
+        bool modified = false;
+        for (int i = 0; i < labels.Length; i++)
+        {
+            var label = labels[i];
+            if (label.Length == 0 || label.IndexOf('*') >= 0 || !ContainsNonAscii(label))
+                continue;
+
+            try
+            {
+                var ascii = Idn.GetAscii(label).ToLowerInvariant();
+                if (!string.Equals(ascii, label, StringComparison.Ordinal))
+                {
+                    labels[i] = ascii;
+                    modified = true;
+                }
+            }
+            catch (ArgumentException)
+            {
+                // Etiqueta IDN inválida: se conserva para que IsValidPattern la rechace.
+            }
+        }
+
+        return modified ? prefix + string.Join('.', labels) : h;
     }
 
     /// <summary>True si un unico patron matchea el host.</summary>
@@ -106,11 +152,10 @@ public static class DomainMatcher
     public static bool IsAllowed(IEnumerable<string> whitelist, string? host, IEnumerable<string>? blocklist)
         => MatchesAny(whitelist, host) && !MatchesAny(blocklist, host);
 
-    // h ya viene normalizado (minusculas, sin espacios ni punto final) y no vacio.
+    // h ya viene normalizado (minusculas, sin espacios ni puntos finales) y no vacio.
     private static bool MatchesNormalizedHost(string pattern, string h)
     {
-        var p = pattern.Trim().ToLowerInvariant();
-        if (p.EndsWith(".", StringComparison.Ordinal)) p = p[..^1];
+        var p = Normalize(pattern);
         if (p.Length == 0) return false;
 
         // "=host": solo ese host, sin subdominios.
@@ -122,7 +167,11 @@ public static class DomainMatcher
 
         bool subdomainsOnly = false;
         if (p.StartsWith("*.", StringComparison.Ordinal)) { subdomainsOnly = true; p = p[2..]; }
-        else if (p[0] == '.') { p = p[1..]; }
+        else if (p[0] == '.')
+        {
+            if (p.IndexOf('*') >= 0) return false;
+            p = p[1..];
+        }
 
         if (p.Length == 0) return false;
 
@@ -188,6 +237,7 @@ public static class DomainMatcher
         if (string.IsNullOrWhiteSpace(pattern)) return false;
 
         var raw = pattern.Trim().ToLowerInvariant();
+        if (raw.EndsWith("..", StringComparison.Ordinal)) return false;
         if (raw.EndsWith(".", StringComparison.Ordinal)) raw = raw[..^1];
 
         bool exact = false, prefixed = false;
@@ -198,10 +248,7 @@ public static class DomainMatcher
         else p = raw;
 
         if (p.Length == 0) return false;
-
-        // Rechaza sufijos públicos o TLDs compuestos sueltos (ej. "co.il", "com.ar", "co.uk")
-        // que abririan todos los subdominios de un pais.
-        if (KnownMultiPartPublicSuffixes.Contains(p)) return false;
+        if (p.Contains("..", StringComparison.Ordinal)) return false;
 
         // Debe tener al menos dos labels no vacios (evita TLD/single-label como "com").
         var labels = p.Split('.');
@@ -220,11 +267,25 @@ public static class DomainMatcher
                 // ("lh*.google.com" si; "*google.com" no, porque abarcaria todo un TLD;
                 // "a*.co.il" o "lh*.com.ar" tampoco, porque el sufijo restante es un public suffix).
                 if (i != 0 || exact || prefixed) return false;
+                if (ContainsNonAscii(label)) return false;
                 if (label.Replace("*", string.Empty).Length == 0) return false;
                 if (labels.Length < 3) return false;
-                var suffix = string.Join('.', labels, 1, labels.Length - 1);
-                if (KnownMultiPartPublicSuffixes.Contains(suffix)) return false;
             }
+            else if (ContainsNonAscii(label))
+            {
+                if (label[0] == '-' || label[^1] == '-') return false;
+                try
+                {
+                    label = Idn.GetAscii(label).ToLowerInvariant();
+                }
+                catch (ArgumentException)
+                {
+                    return false;
+                }
+                labels[i] = label;
+            }
+
+            if (label.Length < 1 || label.Length > 63) return false;
 
             // Caracteres permitidos: letras, digitos, '-' (y '*' solo en el caso de arriba).
             foreach (char c in label)
@@ -234,6 +295,19 @@ public static class DomainMatcher
             }
 
             if (label[0] == '-' || label[^1] == '-') return false;
+        }
+
+        var normalizedBody = string.Join('.', labels);
+        if (normalizedBody.Length > 253) return false;
+
+        // Rechaza sufijos públicos o TLDs compuestos sueltos (ej. "co.il", "com.ar", "co.uk")
+        // que abririan todos los subdominios de un pais.
+        if (KnownMultiPartPublicSuffixes.Contains(normalizedBody)) return false;
+
+        if (labels[0].IndexOf('*') >= 0)
+        {
+            var suffix = string.Join('.', labels, 1, labels.Length - 1);
+            if (KnownMultiPartPublicSuffixes.Contains(suffix)) return false;
         }
 
         // Rechaza IPs literales puras (ej. "1.2.3.4", "192.168.1.1") y TLDs numericos:
@@ -247,6 +321,15 @@ public static class DomainMatcher
         if (allNumeric) return false;
 
         return true;
+    }
+
+    private static bool ContainsNonAscii(string s)
+    {
+        foreach (char c in s)
+        {
+            if (c > 0x7F) return true;
+        }
+        return false;
     }
 
     private static bool AllAsciiDigits(string s)

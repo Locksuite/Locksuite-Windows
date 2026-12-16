@@ -614,4 +614,336 @@ public class SniProxyTests : IDisposable
         Assert.Equal(0, proxy.AllowedConnections);
         Assert.Equal(1, proxy.BlockedConnections);
     }
+
+    [Theory]
+    [InlineData("GET http://www.google.com/ HTTP/1.1\r\nHost: mail.google.com\r\n\r\n")]
+    [InlineData("GET https://mail.google.com/ HTTP/1.1\r\nHost: mail.google.com\r\n\r\n")]
+    [InlineData("GET ftp://mail.google.com/ HTTP/1.1\r\nHost: mail.google.com\r\n\r\n")]
+    [InlineData("GET http://mail.google.com@evil.com/ HTTP/1.1\r\nHost: mail.google.com\r\n\r\n")]
+    [InlineData("GET / HTTP/1.1\r\nHost : mail.google.com\r\n\r\n")]
+    [InlineData("GET / HTTP/1.1\r\n Host: mail.google.com\r\n\r\n")]
+    [InlineData("GET / HTTP/1.9\r\nHost: mail.google.com\r\n\r\n")]
+    [InlineData("GET / HTTP/1.1\r\nHost: bad_host.google.com\r\n\r\n")]
+    [InlineData("GET / HTTP/1.1\r\nHost: a..b.google.com\r\n\r\n")]
+    [InlineData("GET / HTTP/1.1\r\nHost: *.google.com\r\n\r\n")]
+    [InlineData("GET /1 HTTP/1.1\r\nHost: mail.google.com\r\n\r\nGET /2 HTTP/1.1\r\nHost: www.google.com\r\n\r\n")]
+    public async Task Http_MalformedHeadersAbsoluteUriMismatchVersionOrGetPipelining_IsRejected(string rawRequest)
+    {
+        using var upstreamListener = new TcpListener(IPAddress.Loopback, 0);
+        upstreamListener.Start();
+        int upstreamPort = ((IPEndPoint)upstreamListener.LocalEndpoint).Port;
+
+        using var proxy = new SniProxy(
+            NullLogger<SniProxy>.Instance,
+            _configManager,
+            _learningManager,
+            httpsPort: 0,
+            httpPort: 0,
+            customResolver: (_, _) => Task.FromResult<IReadOnlyList<IPAddress>>(new[] { IPAddress.Loopback }),
+            upstreamHttpPortOverride: upstreamPort,
+            allowPrivateUpstreamForTests: true);
+
+        proxy.Start();
+
+        using var tcp = new TcpClient();
+        await tcp.ConnectAsync(IPAddress.Loopback, proxy.BoundHttpPort);
+        using var netStream = tcp.GetStream();
+        await netStream.WriteAsync(Encoding.ASCII.GetBytes(rawRequest));
+        await netStream.FlushAsync();
+
+        using var cts = new CancellationTokenSource(10000);
+        byte[] reply = await ReadUntilClosedOrAbortedAsync(netStream, cts.Token);
+
+        Assert.Empty(reply);
+        Assert.False(upstreamListener.Pending());
+        Assert.Equal(0, proxy.AllowedConnections);
+        Assert.Equal(1, proxy.BlockedConnections);
+    }
+
+    [Fact]
+    public async Task Http_AbsoluteUriMatchingAllowedHost_PassesThrough()
+    {
+        using var upstreamListener = new TcpListener(IPAddress.Loopback, 0);
+        upstreamListener.Start();
+        int upstreamPort = ((IPEndPoint)upstreamListener.LocalEndpoint).Port;
+
+        var upstreamTask = Task.Run(async () =>
+        {
+            using var client = await upstreamListener.AcceptTcpClientAsync();
+            using var stream = client.GetStream();
+            byte[] buf = new byte[4096];
+            _ = await stream.ReadAsync(buf);
+            byte[] resp = Encoding.ASCII.GetBytes("HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nOK");
+            await stream.WriteAsync(resp);
+            await stream.FlushAsync();
+            client.Client.Shutdown(SocketShutdown.Send);
+        });
+
+        using var proxy = new SniProxy(
+            NullLogger<SniProxy>.Instance,
+            _configManager,
+            _learningManager,
+            httpsPort: 0,
+            httpPort: 0,
+            customResolver: (_, _) => Task.FromResult<IReadOnlyList<IPAddress>>(new[] { IPAddress.Loopback }),
+            upstreamHttpPortOverride: upstreamPort,
+            allowPrivateUpstreamForTests: true);
+
+        proxy.Start();
+
+        string rawReq = "GET http://mail.google.com/inbox HTTP/1.1\r\nHost: mail.google.com\r\n\r\n";
+        using var tcp = new TcpClient(AddressFamily.InterNetwork);
+        await tcp.ConnectAsync(IPAddress.Loopback, proxy.BoundHttpPort);
+        using var netStream = tcp.GetStream();
+        await netStream.WriteAsync(Encoding.ASCII.GetBytes(rawReq));
+        await netStream.FlushAsync();
+
+        using var cts = new CancellationTokenSource(10000);
+        byte[] reply = await ReadAllUntilEofAsync(netStream, cts.Token);
+        await upstreamTask;
+
+        Assert.EndsWith("OK", Encoding.ASCII.GetString(reply));
+        Assert.Equal(1, proxy.AllowedConnections);
+    }
+
+    [Fact]
+    public async Task Http_PostWithContentLength_ClosesClientToUpstreamAfterBodyAndDropsPipelinedSecondRequest()
+    {
+        using var upstreamListener = new TcpListener(IPAddress.Loopback, 0);
+        upstreamListener.Start();
+        int upstreamPort = ((IPEndPoint)upstreamListener.LocalEndpoint).Port;
+
+        string receivedByUpstream = "";
+        var upstreamTask = Task.Run(async () =>
+        {
+            using var client = await upstreamListener.AcceptTcpClientAsync();
+            using var stream = client.GetStream();
+            using var ms = new MemoryStream();
+            byte[] buf = new byte[4096];
+            // Leer hasta EOF de C->U (SniProxy debe cerrar envío tras los 5 bytes de Content-Length)
+            while (true)
+            {
+                int n = await stream.ReadAsync(buf);
+                if (n <= 0) break;
+                ms.Write(buf, 0, n);
+            }
+            receivedByUpstream = Encoding.ASCII.GetString(ms.ToArray());
+            await stream.WriteAsync(Encoding.ASCII.GetBytes("HTTP/1.1 200 OK\r\nContent-Length: 4\r\n\r\nDONE"));
+            await stream.FlushAsync();
+            client.Client.Shutdown(SocketShutdown.Send);
+        });
+
+        using var proxy = new SniProxy(
+            NullLogger<SniProxy>.Instance,
+            _configManager,
+            _learningManager,
+            httpsPort: 0,
+            httpPort: 0,
+            customResolver: (_, _) => Task.FromResult<IReadOnlyList<IPAddress>>(new[] { IPAddress.Loopback }),
+            upstreamHttpPortOverride: upstreamPort,
+            allowPrivateUpstreamForTests: true);
+
+        proxy.Start();
+
+        string pipelinedReq =
+            "POST /upload HTTP/1.1\r\n" +
+            "Host: mail.google.com\r\n" +
+            "Content-Length: 5\r\n\r\n" +
+            "HELLO" +
+            "GET /secret HTTP/1.1\r\nHost: www.google.com\r\n\r\n";
+
+        using var tcp = new TcpClient(AddressFamily.InterNetwork);
+        await tcp.ConnectAsync(IPAddress.Loopback, proxy.BoundHttpPort);
+        using var netStream = tcp.GetStream();
+        await netStream.WriteAsync(Encoding.ASCII.GetBytes(pipelinedReq));
+        await netStream.FlushAsync();
+
+        using var cts = new CancellationTokenSource(10000);
+        byte[] reply = await ReadAllUntilEofAsync(netStream, cts.Token);
+        await upstreamTask;
+
+        Assert.EndsWith("HELLO", receivedByUpstream);
+        Assert.DoesNotContain("www.google.com", receivedByUpstream, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("/secret", receivedByUpstream, StringComparison.OrdinalIgnoreCase);
+        Assert.EndsWith("DONE", Encoding.ASCII.GetString(reply));
+        Assert.Equal(1, proxy.AllowedConnections);
+    }
+
+    [Fact]
+    public async Task Https_ClientHalfCloseWithSlowUpstreamOver10Seconds_CompletesWithoutTimeout()
+    {
+        using var upstreamListener = new TcpListener(IPAddress.Loopback, 0);
+        upstreamListener.Start();
+        int upstreamPort = ((IPEndPoint)upstreamListener.LocalEndpoint).Port;
+
+        byte[] clientHello = BuildTlsClientHello("mail.google.com");
+        byte[] expectedReply = Encoding.ASCII.GetBytes("SLOW_SERVER_OK");
+
+        var upstreamTask = Task.Run(async () =>
+        {
+            using var client = await upstreamListener.AcceptTcpClientAsync();
+            using var stream = client.GetStream();
+            byte[] buf = new byte[4096];
+            int read = 0;
+            while (read < clientHello.Length)
+            {
+                int n = await stream.ReadAsync(buf.AsMemory(read));
+                if (n <= 0) break;
+                read += n;
+            }
+
+            // Esperar >10s (antes cortaba a los 10s tras half-close)
+            await Task.Delay(10_500);
+            await stream.WriteAsync(expectedReply);
+            await stream.FlushAsync();
+            client.Client.Shutdown(SocketShutdown.Send);
+        });
+
+        using var proxy = new SniProxy(
+            NullLogger<SniProxy>.Instance,
+            _configManager,
+            _learningManager,
+            httpsPort: 0,
+            httpPort: 0,
+            customResolver: (_, _) => Task.FromResult<IReadOnlyList<IPAddress>>(new[] { IPAddress.Loopback }),
+            upstreamHttpsPortOverride: upstreamPort,
+            allowPrivateUpstreamForTests: true);
+
+        proxy.Start();
+
+        using var tcp = new TcpClient(AddressFamily.InterNetwork);
+        await tcp.ConnectAsync(IPAddress.Loopback, proxy.BoundHttpsPort);
+        using var netStream = tcp.GetStream();
+        await netStream.WriteAsync(clientHello);
+        await netStream.FlushAsync();
+        tcp.Client.Shutdown(SocketShutdown.Send); // Half-close del cliente
+
+        using var cts = new CancellationTokenSource(20000);
+        byte[] reply = await ReadAllUntilEofAsync(netStream, cts.Token);
+        await upstreamTask;
+
+        Assert.Equal(expectedReply, reply);
+        Assert.Equal(1, proxy.AllowedConnections);
+    }
+
+    [Fact]
+    public async Task Https_ClientHalfCloseWithSilentUpstream_ClosesAfterIdleTimeout()
+    {
+        using var upstreamListener = new TcpListener(IPAddress.Loopback, 0);
+        upstreamListener.Start();
+        int upstreamPort = ((IPEndPoint)upstreamListener.LocalEndpoint).Port;
+
+        byte[] clientHello = BuildTlsClientHello("mail.google.com");
+        using var upstreamAccepted = new ManualResetEventSlim(false);
+        using var releaseUpstream = new ManualResetEventSlim(false);
+
+        var upstreamTask = Task.Run(async () =>
+        {
+            using var client = await upstreamListener.AcceptTcpClientAsync();
+            upstreamAccepted.Set();
+            releaseUpstream.Wait(TimeSpan.FromSeconds(5));
+        });
+
+        using var proxy = new SniProxy(
+            NullLogger<SniProxy>.Instance,
+            _configManager,
+            _learningManager,
+            httpsPort: 0,
+            httpPort: 0,
+            customResolver: (_, _) => Task.FromResult<IReadOnlyList<IPAddress>>(new[] { IPAddress.Loopback }),
+            upstreamHttpsPortOverride: upstreamPort,
+            allowPrivateUpstreamForTests: true)
+        {
+            HalfCloseIdleTimeoutMsOverrideForTests = 250
+        };
+
+        proxy.Start();
+
+        using var tcp = new TcpClient(AddressFamily.InterNetwork);
+        await tcp.ConnectAsync(IPAddress.Loopback, proxy.BoundHttpsPort);
+        using var netStream = tcp.GetStream();
+        await netStream.WriteAsync(clientHello);
+        await netStream.FlushAsync();
+        tcp.Client.Shutdown(SocketShutdown.Send);
+
+        Assert.True(upstreamAccepted.Wait(TimeSpan.FromSeconds(3)));
+
+        using var cts = new CancellationTokenSource(5000);
+        byte[] reply = await ReadUntilClosedOrAbortedAsync(netStream, cts.Token);
+
+        Assert.Empty(reply);
+        Assert.Equal(1, proxy.AllowedConnections);
+        releaseUpstream.Set();
+        await upstreamTask;
+    }
+
+    [Fact]
+    public void Start_WhenOnePortAlreadyOccupied_ClosesOtherListenerCleanlyAndAllowsRetry()
+    {
+        using var blocker = new TcpListener(IPAddress.Loopback, 0);
+        blocker.Start();
+        int occupiedPort = ((IPEndPoint)blocker.LocalEndpoint).Port;
+
+        using var proxy = new SniProxy(
+            NullLogger<SniProxy>.Instance,
+            _configManager,
+            _learningManager,
+            httpsPort: 0,
+            httpPort: occupiedPort,
+            customResolver: (_, _) => Task.FromResult<IReadOnlyList<IPAddress>>(new[] { IPAddress.Loopback }),
+            allowPrivateUpstreamForTests: true);
+
+        // Falla bind parcial de HTTP -> debe cerrar HTTPS también y quedar IsListening=false
+        proxy.Start();
+        Assert.False(proxy.IsListening);
+        Assert.False(proxy.IsHttpsListening);
+        Assert.False(proxy.IsHttpListening);
+        Assert.Equal(0, proxy.BoundHttpsPort);
+        Assert.Equal(0, proxy.BoundHttpPort);
+
+        // Al liberarse el puerto, el reintento de Start() debe enlazar ambos puertos
+        blocker.Stop();
+        proxy.Start();
+        Assert.True(proxy.IsListening);
+        Assert.True(proxy.IsHttpsListening);
+        Assert.True(proxy.IsHttpListening);
+        Assert.NotEqual(0, proxy.BoundHttpsPort);
+        Assert.Equal(occupiedPort, proxy.BoundHttpPort);
+    }
+
+    [Fact]
+    public async Task Dispose_ConcurrentlyWhileHandlingConnections_DoesNotThrowOrDeadlock()
+    {
+        using var proxy = new SniProxy(
+            NullLogger<SniProxy>.Instance,
+            _configManager,
+            _learningManager,
+            httpsPort: 0,
+            httpPort: 0,
+            customResolver: (_, _) => Task.FromResult<IReadOnlyList<IPAddress>>(new[] { IPAddress.Loopback }),
+            allowPrivateUpstreamForTests: true);
+
+        proxy.Start();
+
+        var clients = new List<TcpClient>();
+        for (int i = 0; i < 6; i++)
+        {
+            var c = new TcpClient(AddressFamily.InterNetwork);
+            await c.ConnectAsync(IPAddress.Loopback, proxy.BoundHttpsPort);
+            // Enviar solo parte del ClientHello para mantener tareas en vuelo
+            await c.GetStream().WriteAsync(new byte[] { 0x16, 0x03, 0x01 });
+            clients.Add(c);
+        }
+
+        await Task.Delay(30);
+
+        var disposeTasks = new List<Task>();
+        for (int i = 0; i < 8; i++)
+        {
+            disposeTasks.Add(Task.Run(() => proxy.Dispose()));
+        }
+
+        await Task.WhenAll(disposeTasks).WaitAsync(TimeSpan.FromSeconds(5));
+        foreach (var c in clients) c.Dispose();
+    }
 }

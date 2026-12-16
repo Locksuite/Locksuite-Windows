@@ -85,6 +85,19 @@ public class WfpManagerTests : IDisposable
         Assert.Equal(16, System.Runtime.InteropServices.Marshal.SizeOf<FWP_BYTE_BLOB>());
         Assert.Equal(8, System.Runtime.InteropServices.Marshal.SizeOf<FWP_V4_ADDR_AND_MASK>());
         Assert.Equal(17, Marshal.SizeOf<FWP_V6_ADDR_AND_MASK>());
+        Assert.Equal((IntPtr)0, Marshal.OffsetOf<FWP_V6_ADDR_AND_MASK>("addr"));
+        Assert.Equal((IntPtr)16, Marshal.OffsetOf<FWP_V6_ADDR_AND_MASK>("prefixLength"));
+
+        Assert.Equal(72, Marshal.SizeOf<FWPM_FILTER_ENUM_TEMPLATE0>());
+        Assert.Equal((IntPtr)0, Marshal.OffsetOf<FWPM_FILTER_ENUM_TEMPLATE0>("providerKey"));
+        Assert.Equal((IntPtr)8, Marshal.OffsetOf<FWPM_FILTER_ENUM_TEMPLATE0>("layerKey"));
+        Assert.Equal((IntPtr)24, Marshal.OffsetOf<FWPM_FILTER_ENUM_TEMPLATE0>("enumType"));
+        Assert.Equal((IntPtr)28, Marshal.OffsetOf<FWPM_FILTER_ENUM_TEMPLATE0>("flags"));
+        Assert.Equal((IntPtr)32, Marshal.OffsetOf<FWPM_FILTER_ENUM_TEMPLATE0>("providerContextTemplate"));
+        Assert.Equal((IntPtr)40, Marshal.OffsetOf<FWPM_FILTER_ENUM_TEMPLATE0>("numFilterConditions"));
+        Assert.Equal((IntPtr)48, Marshal.OffsetOf<FWPM_FILTER_ENUM_TEMPLATE0>("filterCondition"));
+        Assert.Equal((IntPtr)56, Marshal.OffsetOf<FWPM_FILTER_ENUM_TEMPLATE0>("actionMask"));
+        Assert.Equal((IntPtr)64, Marshal.OffsetOf<FWPM_FILTER_ENUM_TEMPLATE0>("calloutKey"));
 
         // Offsets críticos de FWPM_FILTER0 para 64 bits
         Assert.Equal((IntPtr)16, System.Runtime.InteropServices.Marshal.OffsetOf<FWPM_FILTER0>("displayData"));
@@ -333,5 +346,142 @@ public class WfpManagerTests : IDisposable
         ulong mappedId = _manager.AllowIpPortTemporary(IPAddress.Parse("::ffff:200.115.192.29"), 53, WfpConstants.IPPROTO_UDP, TimeSpan.FromSeconds(120));
         Assert.Equal(v4Id, mappedId);
         Assert.Equal(1, _manager.ActiveDynamicRulesCount);
+    }
+
+    [Fact]
+    public void FwpV6AddrAndMask_MarshalsBigEndianPrefixAndPrefixLengthIn17Bytes()
+    {
+        var linkLocal = new FWP_V6_ADDR_AND_MASK
+        {
+            addr = new byte[] { 0xFE, 0x80, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 },
+            prefixLength = 10
+        };
+
+        int size = Marshal.SizeOf<FWP_V6_ADDR_AND_MASK>();
+        Assert.Equal(17, size);
+
+        IntPtr ptr = Marshal.AllocHGlobal(size);
+        try
+        {
+            Marshal.StructureToPtr(linkLocal, ptr, false);
+            byte[] raw = new byte[size];
+            Marshal.Copy(ptr, raw, 0, size);
+
+            Assert.Equal(0xFE, raw[0]);
+            Assert.Equal(0x80, raw[1]);
+            for (int i = 2; i < 16; i++) Assert.Equal(0, raw[i]);
+            Assert.Equal(10, raw[16]);
+        }
+        finally
+        {
+            Marshal.FreeHGlobal(ptr);
+        }
+    }
+
+    [Fact]
+    public void AllowIpTemporary_AfterRollback_ReturnsZeroAndAddsNoRules()
+    {
+        ulong before = _manager.AllowIpTemporary(IPAddress.Parse("93.184.216.34"), TimeSpan.FromSeconds(60));
+        Assert.NotEqual(0ul, before);
+        Assert.Equal(1, _manager.ActiveDynamicRulesCount);
+
+        _manager.Rollback();
+        Assert.False(_manager.IsActive);
+        Assert.Equal(0, _manager.ActiveDynamicRulesCount);
+
+        Assert.Equal(0ul, _manager.AllowIpTemporary(IPAddress.Parse("1.1.1.1"), TimeSpan.FromSeconds(60)));
+        Assert.Equal(0ul, _manager.AllowIpPortTemporary(IPAddress.Parse("1.1.1.1"), 443, WfpConstants.IPPROTO_TCP, TimeSpan.FromSeconds(60)));
+        Assert.Equal(0, _manager.ActiveDynamicRulesCount);
+    }
+
+    [Fact]
+    public void AllowIpTemporary_WhenRollbackRunsBetweenKernelInsertAndRegistration_DoesNotCreatePhantomRule()
+    {
+        using var manager = new WfpManager(NullLogger<WfpManager>.Instance);
+        var baseHandle = new IntPtr(100);
+        var dynHandle = new IntPtr(200);
+        ulong nextId = 300;
+        var closedHandles = new System.Collections.Generic.List<IntPtr>();
+
+        manager.ConfigureFakeKernelHandlesForTests(baseHandle, dynHandle);
+        manager.AddFilterOverrideForTests = (IPAddress ip, ushort? port, byte? proto, IntPtr handle, out uint status) =>
+        {
+            status = 0;
+            return ++nextId;
+        };
+        manager.CloseEngineOverrideForTests = handle =>
+        {
+            closedHandles.Add(handle);
+            return 0;
+        };
+        manager.DeleteFilterOverrideForTests = (handle, id) => 0;
+        manager.BeforeRegisterDynamicRuleForTests = () => manager.Rollback();
+
+        ulong returnedId = manager.AllowIpTemporary(IPAddress.Parse("93.184.216.34"), TimeSpan.FromSeconds(60));
+
+        Assert.Equal(0ul, returnedId);
+        Assert.False(manager.IsActive);
+        Assert.Equal(0, manager.ActiveDynamicRulesCount);
+        Assert.Contains(dynHandle, closedHandles);
+        Assert.Contains(baseHandle, closedHandles);
+    }
+
+    [Theory]
+    [InlineData(WfpConstants.FWP_E_INCOMPATIBLE_LIFETIME)]
+    [InlineData(WfpConstants.FWP_E_WRONG_SESSION)]
+    public void AllowIpTemporary_WhenDynamicSessionFailsAndCloses_InvalidatesPriorRulesAndIssuesNewIds(uint failureStatus)
+    {
+        using var manager = new WfpManager(NullLogger<WfpManager>.Instance);
+        var baseHandle = new IntPtr(100);
+        var dynHandle = new IntPtr(200);
+        ulong dynNextId = 1000;
+        ulong baseNextId = 2000;
+        bool failDynamicNext = false;
+        var closedHandles = new System.Collections.Generic.List<IntPtr>();
+
+        manager.ConfigureFakeKernelHandlesForTests(baseHandle, dynHandle);
+        manager.AddFilterOverrideForTests = (IPAddress ip, ushort? port, byte? proto, IntPtr handle, out uint status) =>
+        {
+            if (handle == dynHandle)
+            {
+                if (failDynamicNext)
+                {
+                    status = failureStatus;
+                    return 0;
+                }
+                status = 0;
+                return ++dynNextId;
+            }
+
+            status = 0;
+            return ++baseNextId;
+        };
+        manager.CloseEngineOverrideForTests = handle =>
+        {
+            closedHandles.Add(handle);
+            return 0;
+        };
+        manager.DeleteFilterOverrideForTests = (handle, id) => 0;
+
+        var firstIp = IPAddress.Parse("93.184.216.34");
+        ulong firstDynId = manager.AllowIpTemporary(firstIp, TimeSpan.FromSeconds(60));
+        Assert.Equal(1001ul, firstDynId);
+        Assert.True(manager.IsDynamicSessionActive);
+        Assert.Equal(1, manager.ActiveDynamicRulesCount);
+
+        // Siguiente regla falla en sesión dinámica -> se cierra dynHandle, limpia mapas previos y cae a baseHandle
+        failDynamicNext = true;
+        ulong secondBaseId = manager.AllowIpTemporary(IPAddress.Parse("151.101.1.69"), TimeSpan.FromSeconds(60));
+        Assert.Equal(2001ul, secondBaseId);
+        Assert.False(manager.IsDynamicSessionActive);
+        Assert.Single(closedHandles);
+        Assert.Equal(dynHandle, closedHandles[0]);
+        Assert.Equal(1, manager.ActiveDynamicRulesCount);
+
+        // Volver a pedir la primera IP NO debe devolver el ID muerto 1001 de la sesión cerrada
+        ulong reissuedFirstId = manager.AllowIpTemporary(firstIp, TimeSpan.FromSeconds(60));
+        Assert.Equal(2002ul, reissuedFirstId);
+        Assert.NotEqual(firstDynId, reissuedFirstId);
+        Assert.Equal(2, manager.ActiveDynamicRulesCount);
     }
 }

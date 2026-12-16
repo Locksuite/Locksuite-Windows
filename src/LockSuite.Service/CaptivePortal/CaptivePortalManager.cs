@@ -64,6 +64,7 @@ public sealed class CaptivePortalManager : IDisposable
         "outlook.com",
         "office.com",
         "www.microsoft.com",
+        "copilot.microsoft.com",
         "youtube.com",
         "youtu.be",
         "googlevideo.com",
@@ -79,7 +80,24 @@ public sealed class CaptivePortalManager : IDisposable
         "whatsapp.com",
         "whatsapp.net",
         "telegram.org",
-        "t.me"
+        "t.me",
+        "duckduckgo.com",
+        "yahoo.com",
+        "search.yahoo.com",
+        "chatgpt.com",
+        "openai.com",
+        "claude.ai",
+        "perplexity.ai",
+        "bard.google.com",
+        "gemini.google.com",
+        "google.es",
+        "google.co.uk",
+        "google.de",
+        "google.fr",
+        "google.com.br",
+        "google.com.mx",
+        "google.ca",
+        "google.com.au"
     };
     private const int MaxHtmlProbeBytes = 64 * 1024;
     private const int MaxReferencedHosts = 32;
@@ -90,12 +108,17 @@ public sealed class CaptivePortalManager : IDisposable
         TimeSpan.FromMilliseconds(200));
 
     private static readonly Regex MetaRefreshHttpEquivRegex = new(
-        @"\bhttp-equiv\s*=\s*[""']?\s*refresh\b",
+        @"\bhttp-equiv\s*=\s*(?:""refresh""|'refresh'|refresh\b)",
         RegexOptions.IgnoreCase | RegexOptions.Compiled,
         TimeSpan.FromMilliseconds(200));
 
-    private static readonly Regex MetaRefreshUrlRegex = new(
-        @"\bcontent\s*=\s*[""'][^""']*?\burl\s*=\s*[""']?([^""'\s>;]+)",
+    private static readonly Regex MetaRefreshContentRegex = new(
+        @"\bcontent\s*=\s*(?:""([^""]*)""|'([^']*)'|([^\s>]+))",
+        RegexOptions.IgnoreCase | RegexOptions.Compiled,
+        TimeSpan.FromMilliseconds(200));
+
+    private static readonly Regex MetaRefreshInnerUrlRegex = new(
+        @"\burl\s*=\s*[""']?([^""'\s>;]+)",
         RegexOptions.IgnoreCase | RegexOptions.Compiled,
         TimeSpan.FromMilliseconds(200));
 
@@ -105,12 +128,12 @@ public sealed class CaptivePortalManager : IDisposable
         TimeSpan.FromMilliseconds(200));
 
     private static readonly Regex FormActionRegex = new(
-        @"<\s*form\b[^>]*\baction\s*=\s*[""']([^""']+)[""']",
+        @"<\s*form\b[^>]*\baction\s*=\s*(?:""([^""]+)""|'([^']+)'|([^\s>""']+))",
         RegexOptions.IgnoreCase | RegexOptions.Compiled,
         TimeSpan.FromMilliseconds(200));
 
     private static readonly Regex ReferencedUrlRegex = new(
-        @"\b(?:src|href|action)\s*=\s*[""']([^""']+)[""']|(https?://[^\s""'<>\\)]+)",
+        @"\b(?:src|href|action)\s*=\s*(?:""([^""]+)""|'([^']+)'|([^\s>""']+))|(https?://[^\s""'<>\\)]+)",
         RegexOptions.IgnoreCase | RegexOptions.Compiled,
         TimeSpan.FromMilliseconds(200));
 
@@ -123,12 +146,14 @@ public sealed class CaptivePortalManager : IDisposable
     private readonly Func<string, bool>? _isHostAllowed;
     private readonly Func<string, bool>? _isHostHardBlocked;
     private readonly object _lock = new();
+    private readonly object _nrptLock = new();
     private readonly List<ulong> _openedFilterIds = new();
 
     private Timer? _timer;
     private CancellationTokenSource? _probeCts;
     private Task? _initialProbeTask;
     private DateTimeOffset _endsAtUtc;
+    private long _windowGeneration;
     private bool _active;
     private bool _disposed;
     private string? _lastDetectedPortalUrl;
@@ -195,14 +220,16 @@ public sealed class CaptivePortalManager : IDisposable
             ? _publicDnsProvider()
             : (_localAddressProvider is null ? GetPublicDnsAddresses() : Array.Empty<IPAddress>());
 
-        if ((locals is null || locals.Count == 0) && publicDns.Count == 0)
+        if ((locals is null || locals.Count == 0) && (publicDns is null || publicDns.Count == 0))
         {
             _logger.LogWarning("Modo portal cautivo no activado: no se encontraron direcciones de gateway ni DNS.");
             return 0;
         }
 
         int openedCount = 0;
-        CancellationToken probeToken;
+        long generation;
+        CancellationTokenSource? ownedProbeCts = null;
+        bool shouldStartProbe = false;
 
         lock (_lock)
         {
@@ -232,19 +259,25 @@ public sealed class CaptivePortalManager : IDisposable
             }
 
             // 2. Si la red entregó DNS públicos por DHCP (ej. Telecentro WiFi), abrir SOLO puerto 53 (UDP/TCP).
-            foreach (var dnsIp in publicDns)
+            if (publicDns != null)
             {
-                ulong udpId = _wfp.AllowIpPortTemporary(dnsIp, 53, ProtoUdp, window);
-                ulong tcpId = _wfp.AllowIpPortTemporary(dnsIp, 53, ProtoTcp, window);
-                if (udpId != 0) _openedFilterIds.Add(udpId);
-                if (tcpId != 0) _openedFilterIds.Add(tcpId);
-                if (udpId != 0 || tcpId != 0) openedCount++;
+                foreach (var dnsIp in publicDns)
+                {
+                    ulong udpId = _wfp.AllowIpPortTemporary(dnsIp, 53, ProtoUdp, window);
+                    ulong tcpId = _wfp.AllowIpPortTemporary(dnsIp, 53, ProtoTcp, window);
+                    if (udpId != 0) _openedFilterIds.Add(udpId);
+                    if (tcpId != 0) _openedFilterIds.Add(tcpId);
+                    if (udpId != 0 || tcpId != 0) openedCount++;
+                }
             }
 
-            // 3. Suspender la redirección NRPT para que el nombre del portal resuelva con el DNS de la red.
-            _dns.RemoveNrptRedirect();
-            _dns.FlushDnsCache();
+            if (openedCount == 0)
+            {
+                _logger.LogWarning("Modo portal cautivo no activado: no se pudo abrir ninguna regla temporal en WFP.");
+                return 0;
+            }
 
+            generation = ++_windowGeneration;
             _endsAtUtc = DateTimeOffset.UtcNow.Add(window);
             _active = true;
             _lastDetectedPortalUrl = null;
@@ -253,20 +286,53 @@ public sealed class CaptivePortalManager : IDisposable
             _timer?.Dispose();
             _timer = new Timer(_ => End(), null, window, Timeout.InfiniteTimeSpan);
 
-            _probeCts = new CancellationTokenSource();
-            probeToken = _probeCts.Token;
-
-            _logger.LogWarning(
-                "Modo portal cautivo ACTIVADO por {Min} min. Gateways/DNS abiertos: {Count} (locales={Local}, DNS públicos={PublicDns}).",
-                minutes, openedCount, locals?.Count ?? 0, publicDns.Count);
-
             if (_localAddressProvider is null)
             {
-                _initialProbeTask = Task.Run(() => DiscoverAndAllowPortalHostsAsync(probeToken), probeToken);
+                ownedProbeCts = new CancellationTokenSource();
+                _probeCts = ownedProbeCts;
+                shouldStartProbe = true;
             }
             else
             {
                 _initialProbeTask = null;
+            }
+
+            _logger.LogWarning(
+                "Modo portal cautivo ACTIVADO por {Min} min. Gateways/DNS abiertos: {Count} (locales={Local}, DNS públicos={PublicDns}).",
+                minutes, openedCount, locals?.Count ?? 0, publicDns?.Count ?? 0);
+        }
+
+        // 3. Suspender NRPT FUERA de _lock (PowerShell puede tardar segundos y bloquearía GetStatus).
+        lock (_nrptLock)
+        {
+            bool stillActiveForThisWindow;
+            lock (_lock)
+            {
+                stillActiveForThisWindow = _active && !_disposed && _windowGeneration == generation;
+            }
+
+            if (stillActiveForThisWindow)
+            {
+                _dns.SetCaptivePortalSuspended(true);
+                bool removed = _dns.RemoveNrptRedirect();
+                if (!removed)
+                {
+                    _logger.LogDebug("RemoveNrptRedirect devolvió false al iniciar portal cautivo.");
+                }
+                _dns.FlushDnsCache();
+            }
+        }
+
+        if (shouldStartProbe && ownedProbeCts != null)
+        {
+            CancellationToken probeToken = ownedProbeCts.Token;
+            var probeTask = Task.Run(() => DiscoverAndAllowPortalHostsAsync(ownedProbeCts, probeToken, generation), CancellationToken.None);
+            lock (_lock)
+            {
+                if (_windowGeneration == generation && _active && !_disposed)
+                {
+                    _initialProbeTask = probeTask;
+                }
             }
         }
 
@@ -298,6 +364,7 @@ public sealed class CaptivePortalManager : IDisposable
             if (!_active) return;
             wasActive = true;
             _active = false;
+            _windowGeneration++;
             _lastDetectedPortalUrl = null;
             _lastProbeOutcome = PortalProbeOutcome.NoRedirect;
             _initialProbeTask = null;
@@ -310,14 +377,27 @@ public sealed class CaptivePortalManager : IDisposable
                 _wfp.RemoveDynamicRules(_openedFilterIds);
                 _openedFilterIds.Clear();
             }
+        }
 
-            // Reaplicar NRPT solo si el DNS local sigue escuchando.
-            if (_isDnsListening?.Invoke() ?? true)
+        lock (_nrptLock)
+        {
+            bool shouldRestore;
+            lock (_lock)
             {
-                _dns.ApplyNrptRedirect();
+                // Si una nueva ventana de Start() reactivó el portal mientras esperábamos _nrptLock, no restaurar NRPT.
+                shouldRestore = !_active && !_disposed;
             }
-            _dns.FlushDnsCache();
-            _logger.LogWarning("Modo portal cautivo finalizado. Redirección DNS restaurada.");
+
+            if (shouldRestore)
+            {
+                _dns.SetCaptivePortalSuspended(false);
+                if (_isDnsListening?.Invoke() ?? true)
+                {
+                    _dns.ApplyNrptRedirect();
+                }
+                _dns.FlushDnsCache();
+                _logger.LogWarning("Modo portal cautivo finalizado. Redirección DNS restaurada.");
+            }
         }
 
         if (wasActive)
@@ -333,6 +413,7 @@ public sealed class CaptivePortalManager : IDisposable
             if (_disposed) return;
             _disposed = true;
             _active = false;
+            _windowGeneration++;
             _lastDetectedPortalUrl = null;
             _lastProbeOutcome = PortalProbeOutcome.NoRedirect;
             _initialProbeTask = null;
@@ -353,44 +434,61 @@ public sealed class CaptivePortalManager : IDisposable
                 _openedFilterIds.Clear();
             }
         }
+
+        lock (_nrptLock)
+        {
+            try { _dns.SetCaptivePortalSuspended(false); } catch { }
+        }
     }
 
     private void CancelProbeLocked()
     {
-        try { _probeCts?.Cancel(); } catch { }
-        try { _probeCts?.Dispose(); } catch { }
+        // Solo cancelar sin disponer aquí: DiscoverAndAllowPortalHostsAsync dispone su propio CTS en finally.
+        try { _probeCts?.Cancel(); } catch (ObjectDisposedException) { }
         _probeCts = null;
     }
 
-    private async Task DiscoverAndAllowPortalHostsAsync(CancellationToken ct)
+    private async Task DiscoverAndAllowPortalHostsAsync(CancellationTokenSource ownedCts, CancellationToken ct, long generation)
     {
+        Task? extraNcsiTask = null;
         try
         {
-            // A. Permitir puerto 80 hacia hosts de prueba NCSI para que Windows detecte el portal cautivo
-            //    (incluye www.msftconnecttest.com y msftconnecttest.com para /redirect).
-            foreach (string probeHost in NcsiProbeHosts)
-            {
-                if (ct.IsCancellationRequested) return;
-                var ncsiIps = await ResolveHostAddressesWithRetryAsync(probeHost, ct);
-                AddPortalPortRules(ncsiIps, allowHttps: false);
-            }
+            // A. Resolver www.msftconnecttest.com primero para lanzar ProbePortalChainAsync de inmediato,
+            //    y el resto de los hosts NCSI en paralelo en segundo plano.
+            var firstIps = await ResolveHostAddressesWithRetryAsync(NcsiProbeHosts[0], ct).ConfigureAwait(false);
+            AddPortalPortRules(firstIps, allowHttps: false, expectedGeneration: generation);
 
-            using var handler = new HttpClientHandler { AllowAutoRedirect = false };
+            extraNcsiTask = Task.WhenAll(
+                NcsiProbeHosts.Skip(1).Select(async host =>
+                {
+                    if (ct.IsCancellationRequested) return;
+                    var ncsiIps = await ResolveHostAddressesWithRetryAsync(host, ct).ConfigureAwait(false);
+                    AddPortalPortRules(ncsiIps, allowHttps: false, expectedGeneration: generation);
+                }));
+
+            using var handler = new HttpClientHandler
+            {
+                AllowAutoRedirect = false,
+                UseProxy = false,
+                Proxy = null
+            };
             using var http = new HttpClient(handler) { Timeout = TimeSpan.FromSeconds(4) };
 
-            var outcome = await ProbePortalChainAsync(
+            var outcome = await ProbePortalChainCoreAsync(
                 http,
                 NcsiConnectTestUrl,
                 ResolveHostAddressesWithRetryAsync,
-                ct);
+                generation,
+                ct).ConfigureAwait(false);
 
             if (outcome != PortalProbeOutcome.DetectedPortalRedirect && !ct.IsCancellationRequested)
             {
-                var redirectOutcome = await ProbePortalChainAsync(
+                var redirectOutcome = await ProbePortalChainCoreAsync(
                     http,
                     NcsiRedirectUrl,
                     ResolveHostAddressesWithRetryAsync,
-                    ct);
+                    generation,
+                    ct).ConfigureAwait(false);
                 if (redirectOutcome == PortalProbeOutcome.DetectedPortalRedirect)
                 {
                     outcome = redirectOutcome;
@@ -399,11 +497,12 @@ public sealed class CaptivePortalManager : IDisposable
 
             if (outcome != PortalProbeOutcome.DetectedPortalRedirect && !ct.IsCancellationRequested)
             {
-                var rootRedirectOutcome = await ProbePortalChainAsync(
+                var rootRedirectOutcome = await ProbePortalChainCoreAsync(
                     http,
                     NcsiRootRedirectUrl,
                     ResolveHostAddressesWithRetryAsync,
-                    ct);
+                    generation,
+                    ct).ConfigureAwait(false);
                 if (rootRedirectOutcome == PortalProbeOutcome.DetectedPortalRedirect)
                 {
                     outcome = rootRedirectOutcome;
@@ -412,16 +511,17 @@ public sealed class CaptivePortalManager : IDisposable
 
             if (outcome == PortalProbeOutcome.NoRedirect && !ct.IsCancellationRequested)
             {
-                outcome = await ProbePortalChainAsync(
+                outcome = await ProbePortalChainCoreAsync(
                     http,
                     NcsiLegacyUrl,
                     ResolveHostAddressesWithRetryAsync,
-                    ct);
+                    generation,
+                    ct).ConfigureAwait(false);
             }
 
             lock (_lock)
             {
-                if (_active && !ct.IsCancellationRequested)
+                if (_active && !_disposed && _windowGeneration == generation && !ct.IsCancellationRequested)
                 {
                     _lastProbeOutcome = outcome;
                 }
@@ -435,6 +535,14 @@ public sealed class CaptivePortalManager : IDisposable
         {
             _logger.LogDebug(ex, "Sondeo automático de portal cautivo finalizado.");
         }
+        finally
+        {
+            if (extraNcsiTask != null)
+            {
+                try { await extraNcsiTask.ConfigureAwait(false); } catch { }
+            }
+            try { ownedCts.Dispose(); } catch { }
+        }
     }
 
     internal enum PortalProbeOutcome
@@ -444,10 +552,25 @@ public sealed class CaptivePortalManager : IDisposable
         NoRedirect
     }
 
-    internal async Task<PortalProbeOutcome> ProbePortalChainAsync(
+    internal Task<PortalProbeOutcome> ProbePortalChainAsync(
         HttpClient http,
         string startUrl,
         Func<string, CancellationToken, Task<IPAddress[]>> resolveHostAsync,
+        CancellationToken ct)
+    {
+        long? activeGen;
+        lock (_lock)
+        {
+            activeGen = _active && !_disposed ? _windowGeneration : null;
+        }
+        return ProbePortalChainCoreAsync(http, startUrl, resolveHostAsync, activeGen, ct);
+    }
+
+    private async Task<PortalProbeOutcome> ProbePortalChainCoreAsync(
+        HttpClient http,
+        string startUrl,
+        Func<string, CancellationToken, Task<IPAddress[]>> resolveHostAsync,
+        long? expectedGeneration,
         CancellationToken ct)
     {
         var visited = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -460,12 +583,13 @@ public sealed class CaptivePortalManager : IDisposable
             if (!visited.Add(currentUrl)) break;
             if (!Uri.TryCreate(currentUrl, UriKind.Absolute, out Uri? currentUri)) break;
             if (currentUri.Scheme != Uri.UriSchemeHttp && currentUri.Scheme != Uri.UriSchemeHttps) break;
+            if (IsDisallowedSsrfDestination(currentUri)) break;
 
             HttpResponseMessage resp;
             try
             {
                 using var req = new HttpRequestMessage(HttpMethod.Get, currentUri);
-                resp = await http.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, ct);
+                resp = await http.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
             }
             catch (OperationCanceledException) when (ct.IsCancellationRequested)
             {
@@ -487,15 +611,23 @@ public sealed class CaptivePortalManager : IDisposable
                         : new Uri(currentUri, resp.Headers.Location);
 
                     if ((nextUri.Scheme == Uri.UriSchemeHttp || nextUri.Scheme == Uri.UriSchemeHttps) &&
-                        !IsBlockedPortalDestination(nextUri.Host))
+                        !IsDisallowedSsrfDestination(nextUri) &&
+                        !IsBlockedPortalDestination(nextUri.IdnHost))
                     {
-                        var portalIps = await resolveHostAsync(nextUri.Host, ct);
+                        var rawIps = await resolveHostAsync(nextUri.IdnHost, ct).ConfigureAwait(false);
+                        var safeIps = FilterSafePortalIps(rawIps);
+                        if (rawIps.Length > 0 && safeIps.Length == 0)
+                        {
+                            _logger.LogWarning("Redirección SSRF bloqueada para host '{Host}'.", nextUri.IdnHost);
+                            break;
+                        }
+
                         ushort? customPort = GetCustomPort(nextUri);
-                        AddPortalPortRules(portalIps, allowHttps: true, extraPort: customPort);
+                        AddPortalPortRules(safeIps, allowHttps: true, extraPort: customPort, expectedGeneration: expectedGeneration);
 
                         _logger.LogInformation(
                             "Portal cautivo detectado en {Host} ({Count} IPs habilitadas en 80/443).",
-                            nextUri.Host, portalIps.Length);
+                            nextUri.IdnHost, safeIps.Length);
 
                         sawRedirect = true;
                         detectedLandingUrl = nextUri.ToString();
@@ -507,7 +639,7 @@ public sealed class CaptivePortalManager : IDisposable
 
                 if (resp.IsSuccessStatusCode)
                 {
-                    string body = await ReadBoundedBodyAsync(resp.Content, MaxHtmlProbeBytes, ct);
+                    string body = await ReadBoundedBodyAsync(resp.Content, MaxHtmlProbeBytes, ct).ConfigureAwait(false);
                     string trimmed = body.Trim();
                     if (hop == 0 &&
                         (string.Equals(trimmed, "Microsoft Connect Test", StringComparison.Ordinal) ||
@@ -516,21 +648,54 @@ public sealed class CaptivePortalManager : IDisposable
                         return PortalProbeOutcome.CleanInternet;
                     }
 
-                    await AllowReferencedPortalHostsAsync(body, currentUri, resolveHostAsync, ct);
+                    bool isDirectHtmlPortal = hop == 0 &&
+                        (body.Contains("<html", StringComparison.OrdinalIgnoreCase) ||
+                         body.Contains("<form", StringComparison.OrdinalIgnoreCase));
+
+                    if (isDirectHtmlPortal && !IsBlockedPortalDestination(currentUri.IdnHost))
+                    {
+                        var selfRawIps = await resolveHostAsync(currentUri.IdnHost, ct).ConfigureAwait(false);
+                        var selfSafeIps = FilterSafePortalIps(selfRawIps);
+                        if (selfRawIps.Length == 0 || selfSafeIps.Length > 0)
+                        {
+                            AddPortalPortRules(selfSafeIps, allowHttps: true, extraPort: GetCustomPort(currentUri), expectedGeneration: expectedGeneration);
+                        }
+                    }
+
+                    await AllowReferencedPortalHostsAsync(body, currentUri, resolveHostAsync, expectedGeneration, ct).ConfigureAwait(false);
 
                     var navRedirect = TryExtractHtmlRedirectUrl(body, currentUri, allowCrossHostFormAction: false);
-                    var anyRedirect = navRedirect ?? TryExtractHtmlRedirectUrl(body, currentUri, allowCrossHostFormAction: true);
+                    var formCrossHost = navRedirect == null
+                        ? TryExtractHtmlRedirectUrl(body, currentUri, allowCrossHostFormAction: true)
+                        : null;
+
+                    if (formCrossHost != null &&
+                        !SharePortalParentDomain(currentUri.IdnHost, formCrossHost.IdnHost) &&
+                        !(_isHostAllowed?.Invoke(formCrossHost.IdnHost) ?? false))
+                    {
+                        formCrossHost = null;
+                    }
+
+                    var anyRedirect = navRedirect ?? formCrossHost;
                     if (anyRedirect != null &&
-                        !IsBlockedPortalDestination(anyRedirect.Host) &&
+                        !IsDisallowedSsrfDestination(anyRedirect) &&
+                        !IsBlockedPortalDestination(anyRedirect.IdnHost) &&
                         !visited.Contains(anyRedirect.ToString()))
                     {
-                        var portalIps = await resolveHostAsync(anyRedirect.Host, ct);
+                        var rawIps = await resolveHostAsync(anyRedirect.IdnHost, ct).ConfigureAwait(false);
+                        var safeIps = FilterSafePortalIps(rawIps);
+                        if (rawIps.Length > 0 && safeIps.Length == 0)
+                        {
+                            _logger.LogWarning("Redirección HTML SSRF bloqueada para host '{Host}'.", anyRedirect.IdnHost);
+                            break;
+                        }
+
                         ushort? customPort = GetCustomPort(anyRedirect);
-                        AddPortalPortRules(portalIps, allowHttps: true, extraPort: customPort);
+                        AddPortalPortRules(safeIps, allowHttps: true, extraPort: customPort, expectedGeneration: expectedGeneration);
 
                         _logger.LogInformation(
                             "Portal cautivo detectado vía HTML en {Host} ({Count} IPs habilitadas en 80/443).",
-                            anyRedirect.Host, portalIps.Length);
+                            anyRedirect.IdnHost, safeIps.Length);
 
                         sawRedirect = true;
                         if (navRedirect != null)
@@ -544,6 +709,12 @@ public sealed class CaptivePortalManager : IDisposable
                         currentUrl = anyRedirect.ToString();
                         continue;
                     }
+
+                    if (isDirectHtmlPortal && !sawRedirect)
+                    {
+                        sawRedirect = true;
+                        detectedLandingUrl ??= currentUri.ToString();
+                    }
                 }
 
                 break;
@@ -554,7 +725,9 @@ public sealed class CaptivePortalManager : IDisposable
         {
             lock (_lock)
             {
-                if (_active && !ct.IsCancellationRequested)
+                if (_active && !_disposed &&
+                    (!expectedGeneration.HasValue || expectedGeneration.Value == _windowGeneration) &&
+                    !ct.IsCancellationRequested)
                 {
                     _lastDetectedPortalUrl = detectedLandingUrl;
                     _lastProbeOutcome = PortalProbeOutcome.DetectedPortalRedirect;
@@ -569,35 +742,54 @@ public sealed class CaptivePortalManager : IDisposable
         string html,
         Uri currentUri,
         Func<string, CancellationToken, Task<IPAddress[]>> resolveHostAsync,
+        long? expectedGeneration,
         CancellationToken ct)
     {
-        foreach (string refHost in ExtractReferencedHosts(html, currentUri))
+        foreach (var (refHost, refPort) in ExtractReferencedEndpoints(html, currentUri))
         {
             if (ct.IsCancellationRequested) break;
-            if (string.Equals(refHost, currentUri.Host, StringComparison.OrdinalIgnoreCase)) continue;
-            if (IsBlockedPortalDestination(refHost)) continue;
+            if (string.Equals(refHost, DomainMatcher.Normalize(currentUri.IdnHost), StringComparison.OrdinalIgnoreCase) && !refPort.HasValue)
+            {
+                continue;
+            }
+            if (IsDisallowedSsrfHost(refHost) || IsBlockedPortalDestination(refHost)) continue;
 
-            bool allowedSubresource = SharePortalParentDomain(currentUri.Host, refHost) ||
+            bool allowedSubresource = string.Equals(refHost, DomainMatcher.Normalize(currentUri.IdnHost), StringComparison.OrdinalIgnoreCase) ||
+                                      SharePortalParentDomain(currentUri.IdnHost, refHost) ||
                                       (_isHostAllowed?.Invoke(refHost) ?? false);
             if (!allowedSubresource) continue;
 
-            var refIps = await resolveHostAsync(refHost, ct);
-            AddPortalPortRules(refIps, allowHttps: true);
+            var rawIps = await resolveHostAsync(refHost, ct).ConfigureAwait(false);
+            var safeIps = FilterSafePortalIps(rawIps);
+            AddPortalPortRules(safeIps, allowHttps: true, extraPort: refPort, expectedGeneration: expectedGeneration);
         }
 
-        // Si el formulario de login envía a otro dominio del ISP (ej. telecentro.net.ar -> telecentro.com.ar),
-        // abrir su host en 80/443 salvo que esté en bloqueo fijo o lista de destinos no-portal.
+        // Si el formulario de login envía a otro subdominio del mismo portal/ISP o a un host ya permitido,
+        // abrir su host en 80/443 (y su puerto si no es estándar). Nunca abrir dominios arbitrarios de terceros.
         try
         {
             foreach (Match formMatch in FormActionRegex.Matches(html))
             {
                 if (ct.IsCancellationRequested) break;
-                if (TryResolveHttpUri(formMatch.Groups[1].Value, currentUri, out var formUri) && formUri != null)
+                string rawAction = GetFirstMatchedGroup(formMatch, 1, 2, 3);
+                if (TryResolveHttpUri(rawAction, currentUri, out var formUri) && formUri != null)
                 {
-                    if (string.Equals(formUri.Host, currentUri.Host, StringComparison.OrdinalIgnoreCase)) continue;
-                    if (IsBlockedPortalDestination(formUri.Host)) continue;
-                    var formIps = await resolveHostAsync(formUri.Host, ct);
-                    AddPortalPortRules(formIps, allowHttps: true, extraPort: GetCustomPort(formUri));
+                    ushort? formPort = GetCustomPort(formUri);
+                    if (string.Equals(formUri.IdnHost, currentUri.IdnHost, StringComparison.OrdinalIgnoreCase) && !formPort.HasValue)
+                    {
+                        continue;
+                    }
+                    if (IsDisallowedSsrfDestination(formUri) || IsBlockedPortalDestination(formUri.IdnHost)) continue;
+
+                    bool allowedFormTarget =
+                        string.Equals(formUri.IdnHost, currentUri.IdnHost, StringComparison.OrdinalIgnoreCase) ||
+                        SharePortalParentDomain(currentUri.IdnHost, formUri.IdnHost) ||
+                        (_isHostAllowed?.Invoke(formUri.IdnHost) ?? false);
+                    if (!allowedFormTarget) continue;
+
+                    var rawIps = await resolveHostAsync(formUri.IdnHost, ct).ConfigureAwait(false);
+                    var safeIps = FilterSafePortalIps(rawIps);
+                    AddPortalPortRules(safeIps, allowHttps: true, extraPort: formPort, expectedGeneration: expectedGeneration);
                 }
             }
         }
@@ -617,6 +809,64 @@ public sealed class CaptivePortalManager : IDisposable
         return DomainMatcher.MatchesAny(DisallowedPortalConsumerDomains, host);
     }
 
+    private static bool IsDisallowedSsrfDestination(Uri uri)
+    {
+        if (uri == null || string.IsNullOrWhiteSpace(uri.IdnHost)) return true;
+        return IsDisallowedSsrfHost(uri.IdnHost);
+    }
+
+    internal static bool IsDisallowedSsrfHost(string host)
+    {
+        if (string.IsNullOrWhiteSpace(host)) return true;
+        string clean = host.Trim().Trim('[', ']').TrimEnd('.').ToLowerInvariant();
+        if (clean.Length == 0) return true;
+
+        if (clean == "localhost" || clean.EndsWith(".localhost", StringComparison.Ordinal) || clean == "ip6-localhost")
+        {
+            return true;
+        }
+
+        if (IPAddress.TryParse(clean, out var literalIp))
+        {
+            return IsDisallowedSsrfIp(literalIp);
+        }
+
+        return false;
+    }
+
+    internal static bool IsDisallowedSsrfIp(IPAddress? rawIp)
+    {
+        if (rawIp == null) return true;
+        IPAddress ip = rawIp.IsIPv4MappedToIPv6 ? rawIp.MapToIPv4() : rawIp;
+        if (IPAddress.IsLoopback(ip)) return true;
+        if (ip.Equals(IPAddress.Any) || ip.Equals(IPAddress.None) ||
+            ip.Equals(IPAddress.IPv6Any) || ip.Equals(IPAddress.IPv6None))
+        {
+            return true;
+        }
+
+        if (ip.AddressFamily == AddressFamily.InterNetwork)
+        {
+            byte[] b = ip.GetAddressBytes();
+            if (b[0] == 0) return true;
+            if ((b[0] & 0xF0) == 0xE0) return true; // multicast 224.0.0.0/4
+            if (b[0] == 255 && b[1] == 255 && b[2] == 255 && b[3] == 255) return true;
+            if (b[0] == 169 && b[1] == 254 && b[2] == 169 && b[3] == 254) return true; // metadata cloud SSRF
+        }
+        else if (ip.AddressFamily == AddressFamily.InterNetworkV6)
+        {
+            if (ip.IsIPv6Multicast) return true;
+        }
+
+        return false;
+    }
+
+    private static IPAddress[] FilterSafePortalIps(IPAddress[] rawIps)
+    {
+        if (rawIps == null || rawIps.Length == 0) return Array.Empty<IPAddress>();
+        return rawIps.Where(ip => !IsDisallowedSsrfIp(ip)).ToArray();
+    }
+
     private static ushort? GetCustomPort(Uri uri)
     {
         if (uri.IsDefaultPort || uri.Port <= 0 || uri.Port > ushort.MaxValue) return null;
@@ -633,7 +883,7 @@ public sealed class CaptivePortalManager : IDisposable
         {
             try
             {
-                var ips = await System.Net.Dns.GetHostAddressesAsync(host, ct);
+                var ips = await System.Net.Dns.GetHostAddressesAsync(host, ct).ConfigureAwait(false);
                 if (ips.Length > 0) return ips;
             }
             catch (OperationCanceledException) when (ct.IsCancellationRequested)
@@ -647,7 +897,7 @@ public sealed class CaptivePortalManager : IDisposable
 
             if (attempt == 0)
             {
-                try { await Task.Delay(500, ct); } catch (OperationCanceledException) { return Array.Empty<IPAddress>(); }
+                try { await Task.Delay(500, ct).ConfigureAwait(false); } catch (OperationCanceledException) { return Array.Empty<IPAddress>(); }
             }
         }
 
@@ -658,12 +908,12 @@ public sealed class CaptivePortalManager : IDisposable
     {
         try
         {
-            await using var stream = await content.ReadAsStreamAsync(ct);
+            await using var stream = await content.ReadAsStreamAsync(ct).ConfigureAwait(false);
             byte[] buffer = new byte[maxBytes];
             int total = 0;
             while (total < maxBytes)
             {
-                int n = await stream.ReadAsync(buffer.AsMemory(total, maxBytes - total), ct);
+                int n = await stream.ReadAsync(buffer.AsMemory(total, maxBytes - total), ct).ConfigureAwait(false);
                 if (n <= 0) break;
                 total += n;
             }
@@ -685,7 +935,10 @@ public sealed class CaptivePortalManager : IDisposable
             {
                 string tag = m.Value;
                 if (!MetaRefreshHttpEquivRegex.IsMatch(tag)) continue;
-                var urlMatch = MetaRefreshUrlRegex.Match(tag);
+                var contentMatch = MetaRefreshContentRegex.Match(tag);
+                if (!contentMatch.Success) continue;
+                string contentVal = GetFirstMatchedGroup(contentMatch, 1, 2, 3);
+                var urlMatch = MetaRefreshInnerUrlRegex.Match(contentVal);
                 if (urlMatch.Success && TryResolveHttpUri(urlMatch.Groups[1].Value, baseUri, out var resolved))
                 {
                     return resolved;
@@ -706,9 +959,9 @@ public sealed class CaptivePortalManager : IDisposable
             {
                 var formMatch = FormActionRegex.Match(html);
                 if (formMatch.Success &&
-                    TryResolveHttpUri(formMatch.Groups[1].Value, baseUri, out var formResolved) &&
+                    TryResolveHttpUri(GetFirstMatchedGroup(formMatch, 1, 2, 3), baseUri, out var formResolved) &&
                     formResolved != null &&
-                    !string.Equals(formResolved.Host, baseUri.Host, StringComparison.OrdinalIgnoreCase))
+                    !string.Equals(formResolved.IdnHost, baseUri.IdnHost, StringComparison.OrdinalIgnoreCase))
                 {
                     return formResolved;
                 }
@@ -726,20 +979,35 @@ public sealed class CaptivePortalManager : IDisposable
     {
         var hosts = new List<string>();
         var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        if (string.IsNullOrWhiteSpace(html)) return hosts;
+        foreach (var (host, _) in ExtractReferencedEndpoints(html, baseUri))
+        {
+            if (seen.Add(host))
+            {
+                hosts.Add(host);
+            }
+        }
+        return hosts;
+    }
+
+    internal static IReadOnlyList<(string Host, ushort? Port)> ExtractReferencedEndpoints(string html, Uri baseUri)
+    {
+        var endpoints = new List<(string Host, ushort? Port)>();
+        var seen = new HashSet<(string Host, ushort? Port)>();
+        if (string.IsNullOrWhiteSpace(html)) return endpoints;
 
         try
         {
             foreach (Match m in ReferencedUrlRegex.Matches(html))
             {
-                string raw = m.Groups[1].Success ? m.Groups[1].Value : m.Groups[2].Value;
+                string raw = GetFirstMatchedGroup(m, 1, 2, 3, 4);
                 if (TryResolveHttpUri(raw, baseUri, out var resolved) && resolved != null)
                 {
-                    string h = DomainMatcher.Normalize(resolved.Host);
-                    if (h.Length > 0 && seen.Add(h))
+                    string h = DomainMatcher.Normalize(resolved.IdnHost);
+                    ushort? port = GetCustomPort(resolved);
+                    if (h.Length > 0 && seen.Add((h, port)))
                     {
-                        hosts.Add(h);
-                        if (hosts.Count >= MaxReferencedHosts) break;
+                        endpoints.Add((h, port));
+                        if (endpoints.Count >= MaxReferencedHosts) break;
                     }
                 }
             }
@@ -749,7 +1017,19 @@ public sealed class CaptivePortalManager : IDisposable
             // Mejor esfuerzo
         }
 
-        return hosts;
+        return endpoints;
+    }
+
+    private static string GetFirstMatchedGroup(Match m, params int[] indices)
+    {
+        foreach (int idx in indices)
+        {
+            if (idx < m.Groups.Count && m.Groups[idx].Success)
+            {
+                return m.Groups[idx].Value;
+            }
+        }
+        return string.Empty;
     }
 
     internal static bool SharePortalParentDomain(string portalHost, string candidateHost)
@@ -776,17 +1056,19 @@ public sealed class CaptivePortalManager : IDisposable
 
         if (!Uri.TryCreate(baseUri, clean, out var candidate)) return false;
         if (candidate.Scheme != Uri.UriSchemeHttp && candidate.Scheme != Uri.UriSchemeHttps) return false;
-        if (string.IsNullOrWhiteSpace(candidate.Host)) return false;
+        if (string.IsNullOrWhiteSpace(candidate.IdnHost)) return false;
 
         resolved = candidate;
         return true;
     }
 
-    private void AddPortalPortRules(IEnumerable<IPAddress> ips, bool allowHttps, ushort? extraPort = null)
+    private void AddPortalPortRules(IEnumerable<IPAddress> ips, bool allowHttps, ushort? extraPort = null, long? expectedGeneration = null)
     {
         lock (_lock)
         {
             if (!_active || _disposed) return;
+            if (expectedGeneration.HasValue && expectedGeneration.Value != _windowGeneration) return;
+
             var remaining = _endsAtUtc - DateTimeOffset.UtcNow;
             if (remaining <= TimeSpan.Zero) return;
 
@@ -812,6 +1094,38 @@ public sealed class CaptivePortalManager : IDisposable
         }
     }
 
+    private static List<NetworkInterface> GetCandidateNetworkInterfaces()
+    {
+        var allUp = new List<NetworkInterface>();
+        try
+        {
+            foreach (var ni in NetworkInterface.GetAllNetworkInterfaces())
+            {
+                if (ni.OperationalStatus != OperationalStatus.Up) continue;
+                if (ni.NetworkInterfaceType == NetworkInterfaceType.Loopback) continue;
+                allUp.Add(ni);
+            }
+        }
+        catch
+        {
+            return allUp;
+        }
+
+        var physical = allUp.Where(ni => !IsVirtualInterface(ni)).ToList();
+        return physical.Count > 0 ? physical : allUp;
+    }
+
+    internal static bool IsVirtualInterface(NetworkInterface ni)
+        => IsVirtualInterfaceName(ni.Name) || IsVirtualInterfaceName(ni.Description);
+
+    internal static bool IsVirtualInterfaceName(string? nameOrDescription)
+    {
+        if (string.IsNullOrWhiteSpace(nameOrDescription)) return false;
+        return nameOrDescription.Contains("vEthernet", StringComparison.OrdinalIgnoreCase) ||
+               nameOrDescription.Contains("WSL", StringComparison.OrdinalIgnoreCase) ||
+               nameOrDescription.Contains("Docker", StringComparison.OrdinalIgnoreCase);
+    }
+
     /// <summary>
     /// IPs del gateway por defecto y de los servidores DNS locales que entregó la red.
     /// </summary>
@@ -820,11 +1134,8 @@ public sealed class CaptivePortalManager : IDisposable
         var result = new List<IPAddress>();
         try
         {
-            foreach (var ni in NetworkInterface.GetAllNetworkInterfaces())
+            foreach (var ni in GetCandidateNetworkInterfaces())
             {
-                if (ni.OperationalStatus != OperationalStatus.Up) continue;
-                if (ni.NetworkInterfaceType == NetworkInterfaceType.Loopback) continue;
-
                 var props = ni.GetIPProperties();
                 foreach (var gw in props.GatewayAddresses)
                 {
@@ -855,11 +1166,8 @@ public sealed class CaptivePortalManager : IDisposable
         var result = new List<IPAddress>();
         try
         {
-            foreach (var ni in NetworkInterface.GetAllNetworkInterfaces())
+            foreach (var ni in GetCandidateNetworkInterfaces())
             {
-                if (ni.OperationalStatus != OperationalStatus.Up) continue;
-                if (ni.NetworkInterfaceType == NetworkInterfaceType.Loopback) continue;
-
                 foreach (var dns in ni.GetIPProperties().DnsAddresses)
                 {
                     if (TryNormalizeValidRemoteIp(dns, out var ip) && !IsLocal(ip))

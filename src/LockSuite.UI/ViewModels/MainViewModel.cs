@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Collections.ObjectModel;
+using System.Diagnostics;
 using System.Linq;
 using System.Reflection;
 using System.Text;
@@ -11,11 +12,18 @@ using LockSuite.Core;
 
 namespace LockSuite.UI.ViewModels;
 
-public sealed class MainViewModel : ViewModelBase
+public sealed class MainViewModel : ViewModelBase, IDisposable
 {
+    private static readonly TimeSpan AdminSessionTimeout = TimeSpan.FromMinutes(15);
+    private static readonly string OwnAppVersion = ResolveOwnAppVersion();
+
     private readonly LockSuiteClient _client = new();
     private readonly DispatcherTimer _refreshTimer;
+    private readonly SemaphoreSlim _refreshSemaphore = new(1, 1);
 
+    private bool _started;
+    private bool _disposed;
+    private bool _isRefreshing;
     private bool _isConnected;
     private bool _isWfpActive;
     private bool _isSimulationMode;
@@ -51,14 +59,24 @@ public sealed class MainViewModel : ViewModelBase
 
     private bool _isAuthenticated;
     private string? _sessionToken;
+    private DateTimeOffset _sessionExpiresAtUtc;
     private string _statusMessage = "Conectando al servicio LockSuite...";
     private string _activeTab = "Inicio";
     private WindowsServiceState _serviceState = WindowsServiceState.Unknown;
     private string? _lastIpcError;
     private string? _serviceVersion;
+    private string? _captivePortalOutcome;
+
+    // Estado de actualización automática
+    private UpdateStatusDto? _updateStatus;
+    private bool _isTriggeringUpdateCheck;
+    private bool _updateInstallRelaunchTriggered;
 
     /// <summary>Se dispara (una vez) cuando la prueba venció y espera la decisión del usuario.</summary>
     public event Action? TrialAwaitingDecision;
+
+    /// <summary>Se dispara (una vez) cuando el servicio entra en estado Installing para relanzar la UI tras la actualización.</summary>
+    public event Action<UpdateStatusDto?>? UpdateInstallingDetected;
 
     public bool IsConnected
     {
@@ -70,9 +88,21 @@ public sealed class MainViewModel : ViewModelBase
                 OnPropertyChanged(nameof(IsDnsDown));
                 OnPropertyChanged(nameof(DnsSummaryText));
                 OnPropertyChanged(nameof(SniSummaryText));
+                OnPropertyChanged(nameof(ServiceVersionText));
+                OnPropertyChanged(nameof(IsVersionMismatch));
+                OnPropertyChanged(nameof(VersionMismatchWarningText));
+                OnPropertyChanged(nameof(SidebarVersionText));
+                OnPropertyChanged(nameof(CanCheckForUpdates));
                 RaiseHeroPropertiesChanged();
+                RaiseEmptyAppsPropertiesChanged();
             }
         }
+    }
+
+    public bool IsRefreshing
+    {
+        get => _isRefreshing;
+        private set => SetProperty(ref _isRefreshing, value);
     }
 
     public bool IsWfpActive
@@ -183,6 +213,7 @@ public sealed class MainViewModel : ViewModelBase
                 OnPropertyChanged(nameof(SidebarStatusText));
                 OnPropertyChanged(nameof(SidebarStatusBackground));
                 OnPropertyChanged(nameof(SidebarStatusForeground));
+                OnPropertyChanged(nameof(SidebarDotColor));
             }
         }
     }
@@ -263,6 +294,134 @@ public sealed class MainViewModel : ViewModelBase
         }
     }
 
+    public string SidebarDotColor
+    {
+        get
+        {
+            if (!IsConnected) return "#D93025";
+            if (IsSimulationMode || !IsWfpActive || IsDnsDown) return "#F9AB00";
+            if (CaptivePortalActive) return "#1967D2";
+            return "#1E8E3E";
+        }
+    }
+
+    // ----------------- Versión instalada y actualizaciones -----------------
+
+    public string AppVersionText => $"v{OwnAppVersion}";
+
+    public string ServiceVersionText
+    {
+        get
+        {
+            string? svc = NormalizeVersionString(_serviceVersion);
+            if (!string.IsNullOrWhiteSpace(svc)) return $"v{svc}";
+            return IsConnected ? "Desconocida" : "Sin conexión";
+        }
+    }
+
+    public bool IsVersionMismatch =>
+        IsConnected
+        && !string.IsNullOrWhiteSpace(_serviceVersion)
+        && !VersionsEqual(OwnAppVersion, _serviceVersion);
+
+    public string VersionMismatchWarningText => IsVersionMismatch
+        ? $"La interfaz ({AppVersionText}) y el servicio ({ServiceVersionText}) tienen distinta versión. Si acabás de actualizar, cerrá y volvé a abrir LockSuite o reiniciá el equipo."
+        : "";
+
+    public string SidebarVersionText => IsVersionMismatch
+        ? $"UI {AppVersionText} · Svc {ServiceVersionText}"
+        : AppVersionText;
+
+    public string UpdateState => _updateStatus?.State ?? "Idle";
+
+    public string UpdateErrorText => _updateStatus?.LastError ?? "";
+
+    public bool HasUpdateError => !string.IsNullOrWhiteSpace(UpdateErrorText);
+
+    public string UpdateLastCheckText => _updateStatus?.LastCheckUtc is DateTimeOffset utc
+        ? utc.ToLocalTime().ToString("dd/MM/yyyy HH:mm:ss")
+        : "Sin comprobaciones en esta sesión";
+
+    public bool IsUpdateBusy =>
+        _isTriggeringUpdateCheck
+        || string.Equals(UpdateState, "Checking", StringComparison.OrdinalIgnoreCase)
+        || string.Equals(UpdateState, "Downloading", StringComparison.OrdinalIgnoreCase)
+        || string.Equals(UpdateState, "Verifying", StringComparison.OrdinalIgnoreCase)
+        || string.Equals(UpdateState, "Installing", StringComparison.OrdinalIgnoreCase);
+
+    public bool IsUpdateInstalling =>
+        string.Equals(UpdateState, "Installing", StringComparison.OrdinalIgnoreCase);
+
+    public bool IsUpdateFailed =>
+        string.Equals(UpdateState, "Failed", StringComparison.OrdinalIgnoreCase);
+
+    public bool HasUpdateAvailable =>
+        string.Equals(UpdateState, "Available", StringComparison.OrdinalIgnoreCase)
+        || string.Equals(UpdateState, "Downloading", StringComparison.OrdinalIgnoreCase)
+        || string.Equals(UpdateState, "Verifying", StringComparison.OrdinalIgnoreCase);
+
+    public bool CanCheckForUpdates =>
+        IsConnected
+        && !IsUpdateBusy
+        && (_updateStatus?.CanRetryNow ?? true);
+
+    public string UpdateStatusSummary
+    {
+        get
+        {
+            string? avail = NormalizeVersionString(_updateStatus?.AvailableVersion);
+            string? cur = NormalizeVersionString(_updateStatus?.CurrentVersion);
+            return UpdateState switch
+            {
+                "Checking" => "Buscando...",
+                "UpToDate" => !string.IsNullOrWhiteSpace(cur) ? $"Actualizado (v{cur})" : "Actualizado",
+                "Available" => !string.IsNullOrWhiteSpace(avail)
+                    ? $"Disponible: v{avail}"
+                    : "Actualización disponible",
+                "Downloading" => _updateStatus?.DownloadPercent is int pct
+                    ? $"Descargando {pct}%"
+                    : "Descargando...",
+                "Verifying" => "Verificando...",
+                "Installing" => !string.IsNullOrWhiteSpace(avail)
+                    ? $"Instalando v{avail}..."
+                    : "Instalando...",
+                "Failed" => !string.IsNullOrWhiteSpace(UpdateErrorText)
+                    ? $"Error: {UpdateErrorText}"
+                    : "Error al comprobar o instalar actualización",
+                _ => "Actualizado / en espera"
+            };
+        }
+    }
+
+    public string UpdateInstallBannerText
+    {
+        get
+        {
+            string? avail = NormalizeVersionString(_updateStatus?.AvailableVersion);
+            return !string.IsNullOrWhiteSpace(avail)
+                ? $"Actualizando LockSuite a v{avail}... La app se reiniciará en unos segundos."
+                : "Actualizando LockSuite... La app se reiniciará en unos segundos.";
+        }
+    }
+
+    public string UpdateProgressBannerText
+    {
+        get
+        {
+            string? avail = NormalizeVersionString(_updateStatus?.AvailableVersion);
+            string verLabel = !string.IsNullOrWhiteSpace(avail) ? $" v{avail}" : "";
+            return UpdateState switch
+            {
+                "Downloading" when _updateStatus?.DownloadPercent is int pct =>
+                    $"Descargando actualización de LockSuite{verLabel} ({pct}%)...",
+                "Downloading" => $"Descargando actualización de LockSuite{verLabel}...",
+                "Verifying" => $"Verificando integridad de la actualización{verLabel}...",
+                "Available" => $"Nueva versión de LockSuite{verLabel} disponible. Preparando descarga...",
+                _ => ""
+            };
+        }
+    }
+
     public bool FailClosed
     {
         get => _failClosed;
@@ -323,6 +482,8 @@ public sealed class MainViewModel : ViewModelBase
                     WindowsServiceState.NotInstalled => "Servicio LockSuite no instalado",
                     WindowsServiceState.Stopped => "Servicio LockSuite detenido",
                     WindowsServiceState.StartPending => "Iniciando servicio LockSuite...",
+                    WindowsServiceState.StopPending => "Deteniendo servicio LockSuite...",
+                    WindowsServiceState.AccessDenied => "Acceso denegado al consultar el servicio",
                     _ => "Sin conexión con el servicio LockSuite"
                 };
             }
@@ -347,6 +508,10 @@ public sealed class MainViewModel : ViewModelBase
                         "El servicio LockSuiteService está instalado pero detenido. Inicialo como Administrador (sc start LockSuiteService) o reiniciá el equipo.",
                     WindowsServiceState.StartPending =>
                         "LockSuiteService está iniciando en segundo plano. Esperá unos segundos y volvé a actualizar.",
+                    WindowsServiceState.StopPending =>
+                        "LockSuiteService se está deteniendo en este momento. Esperá unos segundos.",
+                    WindowsServiceState.AccessDenied =>
+                        "Windows denegó el acceso de consulta al servicio LockSuiteService y no respondió por IPC. Verificá que el servicio esté iniciado como Administrador.",
                     WindowsServiceState.Running when !string.IsNullOrWhiteSpace(_lastIpcError) =>
                         $"LockSuiteService está en ejecución, pero falló la comunicación IPC: {_lastIpcError}",
                     _ => !string.IsNullOrWhiteSpace(_lastIpcError)
@@ -372,6 +537,10 @@ public sealed class MainViewModel : ViewModelBase
             "El servicio LockSuiteService está detenido. Inicialo como Administrador o reiniciá el equipo para reactivar el filtrado.",
         WindowsServiceState.StartPending =>
             "El servicio LockSuiteService está iniciando. Esperá unos segundos...",
+        WindowsServiceState.StopPending =>
+            "El servicio LockSuiteService se está deteniendo. Esperá unos segundos...",
+        WindowsServiceState.AccessDenied =>
+            "Windows denegó el acceso al estado de LockSuiteService y falló la comunicación IPC. Verificá que el servicio esté corriendo como Administrador.",
         WindowsServiceState.Running when !string.IsNullOrWhiteSpace(_lastIpcError) =>
             $"LockSuiteService está corriendo, pero rechazó o falló la conexión IPC: {_lastIpcError}",
         _ => "Sin conexión con el servicio LockSuite. El estado mostrado puede no reflejar la protección real. Verifique que el servicio esté en ejecución."
@@ -386,6 +555,7 @@ public sealed class MainViewModel : ViewModelBase
         OnPropertyChanged(nameof(SidebarStatusText));
         OnPropertyChanged(nameof(SidebarStatusBackground));
         OnPropertyChanged(nameof(SidebarStatusForeground));
+        OnPropertyChanged(nameof(SidebarDotColor));
     }
 
     public bool LearningMode
@@ -437,6 +607,7 @@ public sealed class MainViewModel : ViewModelBase
         {
             if (SetProperty(ref _searchQuery, value ?? ""))
             {
+                OnPropertyChanged(nameof(HasSearchQuery));
                 ApplyPackFilter();
             }
         }
@@ -449,10 +620,16 @@ public sealed class MainViewModel : ViewModelBase
         {
             if (SetProperty(ref _userSearchQuery, value ?? ""))
             {
+                OnPropertyChanged(nameof(HasUserSearchQuery));
                 ApplyUserAppFilter();
             }
         }
     }
+
+    public bool HasSearchQuery => !string.IsNullOrWhiteSpace(_searchQuery);
+    public bool HasUserSearchQuery => !string.IsNullOrWhiteSpace(_userSearchQuery);
+    public bool HasFilteredPacks => FilteredPacks.Count > 0;
+    public bool HasRecentBlocked => RecentBlocked.Count > 0;
 
     public bool IsTrialActive
     {
@@ -518,7 +695,53 @@ public sealed class MainViewModel : ViewModelBase
 
     public bool HasAnyUserApps => FilteredUserApps.Count > 0 || FilteredCustomUserApps.Count > 0;
     public bool HasCustomUserApps => FilteredCustomUserApps.Count > 0;
-    public bool HasGoogleAccountShortcut => UserApps.Any(a => a.Key == ServiceVisualRegistry.GoogleAccountLoginId);
+    public bool HasGoogleAccountShortcut => FilteredUserApps.Any(a => a.Key == ServiceVisualRegistry.GoogleAccountLoginId);
+
+    public string GoogleAccountTipText
+    {
+        get
+        {
+            bool gmailEnabled = ServicePacks.Any(p =>
+                p.Enabled && !p.IsOpenUrlBlocked &&
+                string.Equals(p.Id, Presets.IdGmail, StringComparison.OrdinalIgnoreCase));
+            return gmailEnabled
+                ? "¿Todavía no iniciaste sesión en Google? Usá la tarjeta «Abrir Mail si no está abierta la cuenta» (accounts.google.com) primero para entrar a Gmail, Drive, Docs o cualquier app de Google."
+                : "¿Todavía no iniciaste sesión en Google? Usá la tarjeta «Iniciar sesión en Google (cuenta)» (accounts.google.com) primero para entrar a Drive, Docs o cualquier app de Google habilitada.";
+        }
+    }
+
+    public string EmptyAppsTitle
+    {
+        get
+        {
+            if (!IsConnected) return HeroBannerTitle;
+            return HasUserSearchQuery
+                ? "No se encontraron aplicaciones que coincidan con tu búsqueda"
+                : "No hay aplicaciones habilitadas para mostrar";
+        }
+    }
+
+    public string EmptyAppsSubtitle
+    {
+        get
+        {
+            if (!IsConnected) return DisconnectedBannerText;
+            return HasUserSearchQuery
+                ? "Probá borrar o cambiar el texto de búsqueda."
+                : "Pedile al administrador que habilite servicios en Configuración.";
+        }
+    }
+
+    public bool ShowClearUserSearchButton => IsConnected && HasUserSearchQuery;
+
+    public string? CaptivePortalOutcome => _captivePortalOutcome;
+
+    private void RaiseEmptyAppsPropertiesChanged()
+    {
+        OnPropertyChanged(nameof(EmptyAppsTitle));
+        OnPropertyChanged(nameof(EmptyAppsSubtitle));
+        OnPropertyChanged(nameof(ShowClearUserSearchButton));
+    }
 
     public ObservableCollection<BlockedDomainEvent> RecentBlocked { get; } = new();
 
@@ -529,14 +752,26 @@ public sealed class MainViewModel : ViewModelBase
             Interval = TimeSpan.FromSeconds(3)
         };
         _refreshTimer.Tick += async (_, _) => await RefreshDataAsync();
-        _refreshTimer.Start();
+    }
 
+    public void Start()
+    {
+        if (_disposed || _started) return;
+        _started = true;
+        _refreshTimer.Start();
         _ = RefreshDataAsync();
+    }
+
+    public void Dispose()
+    {
+        if (_disposed) return;
+        _disposed = true;
+        _refreshTimer.Stop();
+        _refreshSemaphore.Dispose();
     }
 
     // Evita refrescos superpuestos: el temporizador dispara cada 3 s y, si el servicio tarda en
     // responder, antes se acumulaban consultas (y ventanas "colgadas") una encima de otra.
-    private int _refreshing;
     private int _pauseRefreshCount;
 
     /// <summary>
@@ -565,17 +800,65 @@ public sealed class MainViewModel : ViewModelBase
         }
     }
 
-    public async Task RefreshDataAsync()
+    public Task RefreshDataAsync() => RefreshDataAsync(force: false);
+
+    public async Task RefreshDataAsync(bool force)
     {
-        if (Volatile.Read(ref _pauseRefreshCount) > 0) return;
-        if (Interlocked.Exchange(ref _refreshing, 1) == 1) return;
+        if (_disposed) return;
+        if (Volatile.Read(ref _pauseRefreshCount) > 0 && !force) return;
+
+        if (force)
+        {
+            await _refreshSemaphore.WaitAsync();
+        }
+        else if (!await _refreshSemaphore.WaitAsync(0))
+        {
+            return;
+        }
+
+        IsRefreshing = true;
         try
         {
+            if (_disposed) return;
+
+            // Consulta rápida al SCM antes de esperar 3 s de timeout del pipe si está detenido/no instalado.
+            var probedState = await Task.Run(() => WindowsServiceProbe.QueryState());
+            if (probedState is WindowsServiceState.Stopped or WindowsServiceState.NotInstalled or WindowsServiceState.StopPending)
+            {
+                HandleDisconnectedState(probedState, null);
+                return;
+            }
+
             var (status, ipcError) = await _client.GetStatusDetailedAsync();
             if (status != null)
             {
                 _serviceState = WindowsServiceState.Running;
                 _lastIpcError = null;
+
+                bool versionChanged = !string.IsNullOrWhiteSpace(_serviceVersion)
+                    && !string.IsNullOrWhiteSpace(status.ServiceVersion)
+                    && !string.Equals(_serviceVersion, status.ServiceVersion, StringComparison.OrdinalIgnoreCase);
+
+                if (!string.Equals(_serviceVersion, status.ServiceVersion, StringComparison.OrdinalIgnoreCase))
+                {
+                    _serviceVersion = status.ServiceVersion;
+                    OnPropertyChanged(nameof(ServiceVersionText));
+                    OnPropertyChanged(nameof(IsVersionMismatch));
+                    OnPropertyChanged(nameof(VersionMismatchWarningText));
+                    OnPropertyChanged(nameof(SidebarVersionText));
+                }
+
+                if (versionChanged)
+                {
+                    ClearLocalSession();
+                }
+
+                // Expiración local sincronizada con el servidor (15 min)
+                if (IsAuthenticated && DateTimeOffset.UtcNow >= _sessionExpiresAtUtc)
+                {
+                    ClearLocalSession();
+                }
+
                 IsConnected = true;
                 IsWfpActive = status.IsWfpActive;
                 IsSimulationMode = status.IsSimulationMode;
@@ -585,7 +868,6 @@ public sealed class MainViewModel : ViewModelBase
                 SniAllowedConnections = status.SniAllowedConnections;
                 SniBlockedConnections = status.SniBlockedConnections;
                 IsNrptApplied = status.IsNrptApplied;
-                _serviceVersion = status.ServiceVersion;
                 FailClosed = status.FailClosed;
                 LearningMode = status.LearningMode;
                 IsPasswordConfigured = status.IsPasswordConfigured;
@@ -611,41 +893,37 @@ public sealed class MainViewModel : ViewModelBase
                 {
                     CaptivePortalRemainingSeconds = 0;
                     CaptivePortalUrl = null;
+                    _captivePortalOutcome = null;
                 }
+
+                ApplyUpdateStatus(status.UpdateStatus);
 
                 StatusMessage = IsWfpActive
                     ? (IsSimulationMode ? "Modo Simulación Activo (Sin Elevación)" : "Filtro WFP Activo — Navegación Protegida")
                     : "Servicio conectado (Filtro en espera)";
+
+                // Actualizar recientes solo si la consulta IPC fue exitosa (evita vaciar la lista en fallos transitorios)
+                var (recentOk, blockedList, _) = await _client.GetRecentBlockedDetailedAsync();
+                if (recentOk)
+                {
+                    SyncRecentBlocked(blockedList);
+                }
+
+                // Estado del modo de prueba
+                await RefreshTrialAsync();
+
+                // Cargar configuración si la lista está vacía o cambió la versión del servicio
+                if ((Packs.Count == 0 || versionChanged) && IsConnected)
+                {
+                    await ReloadConfigAsync();
+                }
             }
             else
             {
-                // Sin servicio: la ventana se muestra igual al instante y consulta al SCM qué pasa
-                // (no instalado vs detenido vs error IPC). No se encadenan mas consultas por el pipe.
-                _serviceState = WindowsServiceProbe.QueryState();
-                _lastIpcError = ipcError;
-                IsConnected = false;
-                RaiseHeroPropertiesChanged();
-                StatusMessage = _serviceState switch
-                {
-                    WindowsServiceState.NotInstalled => "Servicio LockSuite no instalado (ERROR 1060)",
-                    WindowsServiceState.Stopped => "Servicio LockSuite detenido",
-                    WindowsServiceState.StartPending => "Iniciando servicio LockSuite...",
-                    _ => "Servicio LockSuite detenido o inaccesible"
-                };
+                // Sin servicio: consultar SCM y limpiar estados transitorios de sesión/portal/trial.
+                var postProbe = WindowsServiceProbe.QueryState();
+                HandleDisconnectedState(postProbe, ipcError);
                 return;
-            }
-
-            // Actualizar recientes incrementalmente sin perder posición/scroll si no hace falta
-            var blockedList = await _client.GetRecentBlockedAsync();
-            SyncRecentBlocked(blockedList);
-
-            // Estado del modo de prueba
-            await RefreshTrialAsync();
-
-            // Cargar configuración si la lista está vacía
-            if (Packs.Count == 0 && IsConnected)
-            {
-                await ReloadConfigAsync();
             }
         }
         catch (Exception ex)
@@ -654,15 +932,46 @@ public sealed class MainViewModel : ViewModelBase
         }
         finally
         {
-            Interlocked.Exchange(ref _refreshing, 0);
+            IsRefreshing = false;
+            try { _refreshSemaphore.Release(); } catch (ObjectDisposedException) { }
         }
+    }
+
+    private void HandleDisconnectedState(WindowsServiceState state, string? ipcError)
+    {
+        _serviceState = state;
+        _lastIpcError = ipcError;
+        CaptivePortalActive = false;
+        CaptivePortalRemainingSeconds = 0;
+        CaptivePortalUrl = null;
+        _captivePortalOutcome = null;
+        IsTrialActive = false;
+        IsTrialAwaiting = false;
+        _trialPromptShown = false;
+        ClearLocalSession();
+        IsConnected = false;
+        RaiseHeroPropertiesChanged();
+        RaiseEmptyAppsPropertiesChanged();
+        StatusMessage = _serviceState switch
+        {
+            WindowsServiceState.NotInstalled => "Servicio LockSuite no instalado (ERROR 1060)",
+            WindowsServiceState.Stopped => "Servicio LockSuite detenido",
+            WindowsServiceState.StartPending => "Iniciando servicio LockSuite...",
+            WindowsServiceState.StopPending => "Deteniendo servicio LockSuite...",
+            WindowsServiceState.AccessDenied => "Acceso denegado al consultar servicio",
+            _ => "Servicio LockSuite detenido o inaccesible"
+        };
     }
 
     private void SyncRecentBlocked(IReadOnlyList<BlockedDomainEvent> latest)
     {
         if (latest.Count == 0)
         {
-            if (RecentBlocked.Count > 0) RecentBlocked.Clear();
+            if (RecentBlocked.Count > 0)
+            {
+                RecentBlocked.Clear();
+                OnPropertyChanged(nameof(HasRecentBlocked));
+            }
             return;
         }
 
@@ -710,6 +1019,8 @@ public sealed class MainViewModel : ViewModelBase
         {
             RecentBlocked.RemoveAt(RecentBlocked.Count - 1);
         }
+
+        OnPropertyChanged(nameof(HasRecentBlocked));
     }
 
     private static bool SameBlockedEvent(BlockedDomainEvent a, BlockedDomainEvent b)
@@ -763,42 +1074,77 @@ public sealed class MainViewModel : ViewModelBase
     public async Task ReloadConfigAsync()
     {
         var config = await _client.GetConfigAsync();
-        if (config != null)
+        if (config == null) return;
+
+        var existingByKey = new Dictionary<string, PackViewModel>(StringComparer.OrdinalIgnoreCase);
+        foreach (var existing in Packs)
         {
-            Packs.Clear();
-            ServicePacks.Clear();
-            foreach (var p in config.Packs ?? new List<DomainPack>())
-            {
-                if (p is null) continue;
-                Packs.Add(PackViewModel.FromModel(p));
-            }
-
-            // Tarjetas de servicios: en el orden del catalogo de presets.
-            foreach (var def in Presets.Catalog.Where(d => d.IsService))
-            {
-                var vm = Packs.FirstOrDefault(p => string.Equals(p.Id, def.Id, StringComparison.OrdinalIgnoreCase));
-                if (vm != null) ServicePacks.Add(vm);
-            }
-
-            ApplyPackFilter();
-            RebuildUserShortcuts();
+            existingByKey.TryAdd(GetPackKey(existing.Id, existing.Name, existing.Blocks), existing);
         }
+
+        var updatedPacks = new List<PackViewModel>();
+        foreach (var p in config.Packs ?? new List<DomainPack>())
+        {
+            if (p is null) continue;
+            string key = GetPackKey(p.Id, p.Name, p.Blocks);
+            if (existingByKey.TryGetValue(key, out var existing))
+            {
+                existing.SyncFrom(p);
+                updatedPacks.Add(existing);
+            }
+            else
+            {
+                updatedPacks.Add(PackViewModel.FromModel(p));
+            }
+        }
+
+        Packs.Clear();
+        foreach (var vm in updatedPacks)
+        {
+            Packs.Add(vm);
+        }
+
+        ServicePacks.Clear();
+        // Tarjetas de servicios: en el orden del catalogo de presets.
+        foreach (var def in Presets.Catalog.Where(d => d.IsService))
+        {
+            var vm = Packs.FirstOrDefault(p => string.Equals(p.Id, def.Id, StringComparison.OrdinalIgnoreCase));
+            if (vm != null) ServicePacks.Add(vm);
+        }
+
+        ApplyPackFilter();
+        RebuildUserShortcuts();
     }
+
+    private static string GetPackKey(string? id, string name, bool blocks)
+        => !string.IsNullOrWhiteSpace(id)
+            ? $"id:{id.Trim()}"
+            : $"custom:{(blocks ? '1' : '0')}:{name.Trim()}";
 
     public void RebuildUserShortcuts()
     {
         UserApps.Clear();
         CustomUserApps.Clear();
 
-        bool allowGoogleAccounts = Packs.Any(p =>
+        bool allowGoogleAccounts = !IsHardBlocked("accounts.google.com") && Packs.Any(p =>
             p.Enabled && !p.Blocks &&
             p.Domains.Any(d => DomainMatcher.PatternMatches(d, "accounts.google.com")));
+
+        bool gmailEnabled = ServicePacks.Any(sp =>
+            sp.Enabled &&
+            string.Equals(sp.Id, Presets.IdGmail, StringComparison.OrdinalIgnoreCase) &&
+            !(Uri.TryCreate(sp.OpenUrl, UriKind.Absolute, out var gmailUri) && (IsHardBlocked(gmailUri.Host) || Presets.IsKosherBlocked(gmailUri.Host))));
 
         bool insertedGoogleLogin = false;
 
         foreach (var sp in ServicePacks)
         {
-            if (!sp.Enabled || string.IsNullOrWhiteSpace(sp.OpenUrl)) continue;
+            bool openBlocked = !string.IsNullOrWhiteSpace(sp.OpenUrl)
+                && Uri.TryCreate(sp.OpenUrl, UriKind.Absolute, out var spUri)
+                && (IsHardBlocked(spUri.Host) || Presets.IsKosherBlocked(spUri.Host));
+            sp.IsOpenUrlBlocked = openBlocked;
+
+            if (!sp.Enabled || string.IsNullOrWhiteSpace(sp.OpenUrl) || openBlocked) continue;
 
             UserApps.Add(AppShortcutViewModel.FromPresetPack(sp));
 
@@ -806,14 +1152,14 @@ public sealed class MainViewModel : ViewModelBase
                 allowGoogleAccounts &&
                 string.Equals(sp.Id, Presets.IdGmail, StringComparison.OrdinalIgnoreCase))
             {
-                UserApps.Add(AppShortcutViewModel.GoogleAccountLoginShortcut());
+                UserApps.Add(AppShortcutViewModel.GoogleAccountLoginShortcut(gmailEnabled));
                 insertedGoogleLogin = true;
             }
         }
 
         if (!insertedGoogleLogin && allowGoogleAccounts)
         {
-            UserApps.Insert(0, AppShortcutViewModel.GoogleAccountLoginShortcut());
+            UserApps.Insert(0, AppShortcutViewModel.GoogleAccountLoginShortcut(gmailEnabled));
         }
 
         // Otros sitios web agregados por el tutor (fuera del catálogo)
@@ -843,7 +1189,7 @@ public sealed class MainViewModel : ViewModelBase
             }
         }
 
-        OnPropertyChanged(nameof(HasGoogleAccountShortcut));
+        OnPropertyChanged(nameof(GoogleAccountTipText));
         ApplyUserAppFilter();
     }
 
@@ -874,8 +1220,10 @@ public sealed class MainViewModel : ViewModelBase
             }
         }
 
+        OnPropertyChanged(nameof(HasGoogleAccountShortcut));
         OnPropertyChanged(nameof(HasAnyUserApps));
         OnPropertyChanged(nameof(HasCustomUserApps));
+        RaiseEmptyAppsPropertiesChanged();
     }
 
     public void ApplyPackFilter()
@@ -893,6 +1241,8 @@ public sealed class MainViewModel : ViewModelBase
         {
             FilteredPacks.Add(pack);
         }
+
+        OnPropertyChanged(nameof(HasFilteredPacks));
     }
 
     /// <summary>
@@ -916,12 +1266,28 @@ public sealed class MainViewModel : ViewModelBase
         return names;
     }
 
+    /// <summary>Nombres reservados (paquetes de fábrica o de bloqueo) que no pueden elegirse al permitir un dominio.</summary>
+    public IEnumerable<string> ReservedPackNames()
+        => Packs.Where(p => p.BuiltIn || p.Blocks).Select(p => p.Name);
+
+    public bool HasValidLocalSession()
+    {
+        if (!IsAuthenticated || string.IsNullOrEmpty(_sessionToken)) return false;
+        if (DateTimeOffset.UtcNow >= _sessionExpiresAtUtc)
+        {
+            ClearLocalSession();
+            return false;
+        }
+        return true;
+    }
+
     public async Task<(bool Success, string? Error)> AuthenticateTutorAsync(string password)
     {
         var (success, token, error) = await _client.AuthenticateAsync(password);
         if (success && !string.IsNullOrEmpty(token))
         {
             _sessionToken = token;
+            _sessionExpiresAtUtc = DateTimeOffset.UtcNow.Add(AdminSessionTimeout);
             IsAuthenticated = true;
             return (true, null);
         }
@@ -931,6 +1297,7 @@ public sealed class MainViewModel : ViewModelBase
     public void ClearLocalSession()
     {
         _sessionToken = null;
+        _sessionExpiresAtUtc = DateTimeOffset.MinValue;
         IsAuthenticated = false;
     }
 
@@ -960,13 +1327,13 @@ public sealed class MainViewModel : ViewModelBase
         Func<string, Task<(bool Success, bool Unauthorized, string? Error)>> action,
         Func<Task>? onSuccess = null)
     {
-        if (string.IsNullOrEmpty(_sessionToken))
+        if (!HasValidLocalSession())
         {
             ClearLocalSession();
-            return (false, true, "Sesión no autenticada.");
+            return (false, true, "Sesión no autenticada o expirada.");
         }
 
-        var (success, unauthorized, error) = await action(_sessionToken);
+        var (success, unauthorized, error) = await action(_sessionToken!);
         if (unauthorized)
         {
             ClearLocalSession();
@@ -975,6 +1342,7 @@ public sealed class MainViewModel : ViewModelBase
 
         if (success)
         {
+            _sessionExpiresAtUtc = DateTimeOffset.UtcNow.Add(AdminSessionTimeout);
             if (onSuccess != null) await onSuccess();
             return (true, false, null);
         }
@@ -1015,25 +1383,26 @@ public sealed class MainViewModel : ViewModelBase
             () =>
             {
                 RecentBlocked.Clear();
+                OnPropertyChanged(nameof(HasRecentBlocked));
                 return Task.CompletedTask;
             });
 
     public Task<(bool Success, bool SessionExpired, string? Error)> SetLearningModeDetailedAsync(bool enabled)
         => ExecuteTutorMutationAsync(
             token => _client.SetLearningModeDetailedAsync(enabled, token),
-            RefreshDataAsync);
+            () => RefreshDataAsync(force: true));
 
     public Task<(bool Success, bool SessionExpired, string? Error)> SetAllowLocalNetworkDetailedAsync(bool enabled)
         => ExecuteTutorMutationAsync(
             token => _client.SetAllowLocalNetworkDetailedAsync(enabled, token),
-            RefreshDataAsync);
+            () => RefreshDataAsync(force: true));
 
     public Task<(bool Success, bool SessionExpired, string? Error)> SetSniInspectionDetailedAsync(bool enabled)
         => ExecuteTutorMutationAsync(
             token => _client.SetSniInspectionDetailedAsync(enabled, token),
-            RefreshDataAsync);
+            () => RefreshDataAsync(force: true));
 
-    public async Task<(bool Success, string? PortalUrl, string? Error)> StartCaptivePortalForUserAsync(int minutes = 5)
+    public async Task<(bool Success, string? PortalUrl, string? Outcome, string? Error)> StartCaptivePortalForUserAsync(int minutes = 5)
     {
         IsStartingCaptivePortal = true;
         try
@@ -1041,14 +1410,15 @@ public sealed class MainViewModel : ViewModelBase
             var (ok, dto, err) = await _client.StartCaptivePortalWithInfoAsync(minutes, _sessionToken);
             if (ok)
             {
+                _captivePortalOutcome = dto?.Outcome;
                 if (!string.IsNullOrWhiteSpace(dto?.PortalUrl))
                 {
                     CaptivePortalUrl = dto.PortalUrl;
                 }
-                await RefreshDataAsync();
-                return (true, CaptivePortalUrl ?? dto?.PortalUrl, null);
+                await RefreshDataAsync(force: true);
+                return (true, CaptivePortalUrl ?? dto?.PortalUrl, dto?.Outcome, null);
             }
-            return (false, null, err ?? "No se pudo activar el portal cautivo.");
+            return (false, null, null, err ?? "No se pudo activar el portal cautivo.");
         }
         finally
         {
@@ -1059,56 +1429,34 @@ public sealed class MainViewModel : ViewModelBase
     public async Task<(bool Success, string? Error)> EndCaptivePortalForUserAsync()
     {
         var (_, _, err) = await _client.EndCaptivePortalDetailedAsync(_sessionToken);
-        await RefreshDataAsync();
+        await RefreshDataAsync(force: true);
         return (err == null, err);
     }
 
-    public async Task<(bool Success, bool SessionExpired, string? Error)> AddCustomBlockedDomainDetailedAsync(string domain)
+    public Task<(bool Success, bool SessionExpired, string? Error)> AddCustomBlockedDomainDetailedAsync(string domain)
     {
         string normalized = DomainMatcher.Normalize(domain);
         if (!DomainMatcher.IsValidPattern(normalized))
         {
-            return (false, false, $"El patrón '{domain}' no es válido.");
+            return Task.FromResult<(bool, bool, string?)>((false, false, $"El patrón '{domain}' no es válido."));
         }
 
-        var cfg = await _client.GetConfigAsync() ?? BuildLocalConfigSnapshot();
-        cfg.Packs ??= new List<DomainPack>();
-
-        var blockPack = cfg.Packs.FirstOrDefault(p =>
-            !p.BuiltIn && p.Blocks &&
-            string.Equals(p.Name, DomainBackupText.CustomBlockedPackName, StringComparison.OrdinalIgnoreCase));
-
-        if (blockPack == null)
-        {
-            blockPack = new DomainPack
-            {
-                Name = DomainBackupText.CustomBlockedPackName,
-                BuiltIn = false,
-                Blocks = true,
-                Enabled = true,
-                Domains = new List<string>()
-            };
-            cfg.Packs.Add(blockPack);
-        }
-
-        blockPack.Enabled = true;
-        if (!blockPack.Domains.Exists(d => string.Equals(DomainMatcher.Normalize(d), normalized, StringComparison.OrdinalIgnoreCase)))
-        {
-            blockPack.Domains.Add(normalized);
-        }
-
-        return await ExecuteTutorMutationAsync(
-            token => _client.SaveConfigDetailedAsync(cfg, token),
+        return ExecuteTutorMutationAsync(
+            token => _client.AddBlockedDomainDetailedAsync(normalized, token),
             async () =>
             {
                 await ReloadConfigAsync();
-                await RefreshDataAsync();
+                await RefreshDataAsync(force: true);
             });
     }
 
     public async Task<string> ExportDomainsBackupAsync()
     {
-        var cfg = await _client.GetConfigAsync() ?? BuildLocalConfigSnapshot();
+        var cfg = await _client.GetConfigAsync();
+        if (cfg == null)
+        {
+            throw new InvalidOperationException("No se pudo obtener la configuración actual del servicio. Verificá que LockSuiteService esté conectado.");
+        }
         return DomainBackupText.Export(cfg);
     }
 
@@ -1116,7 +1464,12 @@ public sealed class MainViewModel : ViewModelBase
         string fileContent,
         bool replaceCustomInSimpleMode = false)
     {
-        var currentCfg = await _client.GetConfigAsync() ?? BuildLocalConfigSnapshot();
+        var currentCfg = await _client.GetConfigAsync();
+        if (currentCfg == null)
+        {
+            return (false, false, null, "No se pudo obtener la configuración actual del servicio para importar el archivo.");
+        }
+
         var importResult = DomainBackupText.Import(fileContent, currentCfg, replaceCustomInSimpleMode);
         if (!importResult.Success || importResult.Config == null)
         {
@@ -1128,21 +1481,11 @@ public sealed class MainViewModel : ViewModelBase
             async () =>
             {
                 await ReloadConfigAsync();
-                await RefreshDataAsync();
+                await RefreshDataAsync(force: true);
             });
 
         return (ok, expired, importResult, err);
     }
-
-    private WhitelistConfig BuildLocalConfigSnapshot() => new()
-    {
-        Version = WhitelistConfig.CurrentVersion,
-        FailClosed = FailClosed,
-        LearningMode = LearningMode,
-        AllowLocalNetwork = AllowLocalNetwork,
-        SniInspectionEnabled = SniInspectionEnabled,
-        Packs = Packs.Select(p => p.ToModel()).ToList()
-    };
 
     public Task<(bool Success, bool SessionExpired, string? Error)> StartCaptivePortalDetailedAsync(int minutes)
         => ExecuteTutorMutationAsync(
@@ -1186,51 +1529,240 @@ public sealed class MainViewModel : ViewModelBase
         return await _client.SetInitialPasswordAsync(password);
     }
 
-    public async Task<(bool Success, string? Error)> ChangePasswordAsync(string oldPassword, string newPassword)
+    public async Task<(bool Success, bool SessionExpired, string? Error)> ChangePasswordDetailedAsync(string oldPassword, string newPassword)
     {
-        if (string.IsNullOrEmpty(_sessionToken)) return (false, "Sesión no autenticada");
-        var result = await _client.ChangePasswordAsync(oldPassword, newPassword, _sessionToken);
-        if (result.Success)
+        if (!HasValidLocalSession())
+        {
+            ClearLocalSession();
+            return (false, true, "Sesión no autenticada o expirada.");
+        }
+
+        var (success, unauthorized, error) = await _client.ChangePasswordDetailedAsync(oldPassword, newPassword, _sessionToken);
+        if (unauthorized)
+        {
+            ClearLocalSession();
+            return (false, true, error ?? "La sesión del tutor expiró. Volvé a autenticarte.");
+        }
+
+        if (success)
         {
             var reauth = await AuthenticateTutorAsync(newPassword);
             if (!reauth.Success)
             {
                 ClearLocalSession();
             }
+            return (true, false, null);
         }
-        return result;
+
+        return (false, false, error);
+    }
+
+    public async Task<(bool Success, string? Error)> ChangePasswordAsync(string oldPassword, string newPassword)
+    {
+        var res = await ChangePasswordDetailedAsync(oldPassword, newPassword);
+        return (res.Success, res.Error);
+    }
+
+    public async Task<(bool Success, bool SessionExpired, string? Output, string? Error)> RunWfpTestDetailedAsync()
+    {
+        if (!HasValidLocalSession())
+        {
+            ClearLocalSession();
+            return (false, true, null, "Sesión no autenticada o expirada.");
+        }
+
+        var (success, unauthorized, output, error) = await _client.TestWfpDetailedAsync(_sessionToken);
+        if (unauthorized)
+        {
+            ClearLocalSession();
+            return (false, true, null, error ?? "La sesión del tutor expiró. Volvé a autenticarte.");
+        }
+
+        if (success)
+        {
+            _sessionExpiresAtUtc = DateTimeOffset.UtcNow.Add(AdminSessionTimeout);
+            return (true, false, output ?? "Test iniciado", null);
+        }
+
+        return (false, false, null, error);
     }
 
     public async Task<string> RunWfpTestAsync()
     {
-        if (string.IsNullOrEmpty(_sessionToken)) return "Requiere autenticación de tutor";
-        return await _client.TestWfpAsync(_sessionToken);
+        var res = await RunWfpTestDetailedAsync();
+        return res.Success ? (res.Output ?? "Test iniciado") : (res.Error ?? "Error");
+    }
+
+    /// <summary>Decisión del usuario al terminar la prueba. Para "quitar" con tutorlock, pasar el token.</summary>
+    public async Task<(bool Success, bool SessionExpired, string? Error)> DecideTrialDetailedAsync(bool keep, string? token)
+    {
+        var (success, unauthorized, error) = await _client.DecideTrialDetailedAsync(keep, token);
+        if (unauthorized)
+        {
+            if (!string.IsNullOrEmpty(token)) ClearLocalSession();
+            return (false, true, error ?? "Autorización requerida o sesión expirada.");
+        }
+        if (success)
+        {
+            await RefreshTrialAsync();
+            return (true, false, null);
+        }
+        return (false, false, error);
     }
 
     /// <summary>Decisión del usuario al terminar la prueba. Para "quitar" con tutorlock, pasar el token.</summary>
     public async Task<(bool Success, string? Error)> DecideTrialAsync(bool keep, string? token)
     {
-        var result = await _client.DecideTrialAsync(keep, token);
-        if (result.Success)
-        {
-            await RefreshTrialAsync();
-        }
-        return result;
+        var res = await DecideTrialDetailedAsync(keep, token);
+        return (res.Success, res.Error);
     }
 
-    public string GetClientAppVersion()
+    public async Task<(bool Success, UpdateStatusDto? Status, string? Error)> TriggerUpdateCheckAsync()
     {
-        if (!string.IsNullOrWhiteSpace(_serviceVersion))
+        if (!IsConnected)
         {
-            return _serviceVersion!;
+            return (false, _updateStatus, "Sin conexión con el servicio LockSuite.");
+        }
+        if (IsUpdateBusy)
+        {
+            return (false, _updateStatus, "Ya hay una comprobación o actualización en curso.");
         }
 
-        var ver = Assembly.GetExecutingAssembly().GetName().Version;
-        if (ver != null)
+        _isTriggeringUpdateCheck = true;
+        RaiseUpdatePropertiesChanged();
+        try
         {
-            return $"{ver.Major}.{ver.Minor}.{Math.Max(0, ver.Build)}";
+            var (ok, dto, err) = await _client.TriggerUpdateCheckAsync(timeoutMs: 5000);
+            if (ok)
+            {
+                if (dto != null)
+                {
+                    ApplyUpdateStatus(dto);
+                }
+                await RefreshDataAsync(force: true);
+                return (true, dto ?? _updateStatus, null);
+            }
+
+            ApplyUpdateStatus(new UpdateStatusDto
+            {
+                State = "Failed",
+                CurrentVersion = NormalizeVersionString(_serviceVersion) ?? OwnAppVersion,
+                LastCheckUtc = DateTimeOffset.UtcNow,
+                LastError = err ?? "No se pudo comprobar si hay actualizaciones.",
+                CanRetryNow = true
+            });
+            return (false, _updateStatus, err);
         }
-        return "0.6.7";
+        finally
+        {
+            _isTriggeringUpdateCheck = false;
+            RaiseUpdatePropertiesChanged();
+        }
+    }
+
+    private void ApplyUpdateStatus(UpdateStatusDto? dto)
+    {
+        _updateStatus = dto;
+        RaiseUpdatePropertiesChanged();
+
+        var desiredInterval = IsUpdateBusy ? TimeSpan.FromSeconds(1) : TimeSpan.FromSeconds(3);
+        if (_refreshTimer.Interval != desiredInterval)
+        {
+            _refreshTimer.Interval = desiredInterval;
+        }
+
+        if (dto != null
+            && string.Equals(dto.State, "Installing", StringComparison.OrdinalIgnoreCase)
+            && !_updateInstallRelaunchTriggered)
+        {
+            _updateInstallRelaunchTriggered = true;
+            UpdateInstallingDetected?.Invoke(dto);
+        }
+    }
+
+    private void RaiseUpdatePropertiesChanged()
+    {
+        OnPropertyChanged(nameof(UpdateState));
+        OnPropertyChanged(nameof(UpdateStatusSummary));
+        OnPropertyChanged(nameof(UpdateErrorText));
+        OnPropertyChanged(nameof(HasUpdateError));
+        OnPropertyChanged(nameof(UpdateLastCheckText));
+        OnPropertyChanged(nameof(IsUpdateBusy));
+        OnPropertyChanged(nameof(IsUpdateInstalling));
+        OnPropertyChanged(nameof(IsUpdateFailed));
+        OnPropertyChanged(nameof(HasUpdateAvailable));
+        OnPropertyChanged(nameof(CanCheckForUpdates));
+        OnPropertyChanged(nameof(UpdateInstallBannerText));
+        OnPropertyChanged(nameof(UpdateProgressBannerText));
+    }
+
+    public string GetClientAppVersion() => OwnAppVersion;
+
+    private static string ResolveOwnAppVersion()
+    {
+        try
+        {
+            var asm = Assembly.GetExecutingAssembly();
+            var infoAttr = asm.GetCustomAttribute<AssemblyInformationalVersionAttribute>();
+            if (!string.IsNullOrWhiteSpace(infoAttr?.InformationalVersion))
+            {
+                string raw = infoAttr.InformationalVersion.Trim();
+                int plus = raw.IndexOf('+');
+                if (plus > 0) raw = raw[..plus];
+                string? norm = NormalizeVersionString(raw);
+                if (!string.IsNullOrWhiteSpace(norm)) return norm;
+            }
+
+            string? path = Environment.ProcessPath;
+            if (string.IsNullOrWhiteSpace(path)) path = asm.Location;
+            if (!string.IsNullOrWhiteSpace(path) && System.IO.File.Exists(path))
+            {
+                var fvi = FileVersionInfo.GetVersionInfo(path);
+                if (!string.IsNullOrWhiteSpace(fvi.ProductVersion))
+                {
+                    string pv = fvi.ProductVersion.Trim();
+                    int plus = pv.IndexOf('+');
+                    if (plus > 0) pv = pv[..plus];
+                    string? norm = NormalizeVersionString(pv);
+                    if (!string.IsNullOrWhiteSpace(norm)) return norm;
+                }
+                if (fvi.FileMajorPart > 0 || fvi.FileMinorPart > 0 || fvi.FileBuildPart > 0)
+                {
+                    return $"{fvi.FileMajorPart}.{fvi.FileMinorPart}.{fvi.FileBuildPart}";
+                }
+            }
+
+            var ver = asm.GetName().Version;
+            if (ver != null)
+            {
+                return $"{ver.Major}.{ver.Minor}.{Math.Max(0, ver.Build)}";
+            }
+        }
+        catch
+        {
+            // Fallback seguro si no se puede leer la metadata de versión.
+        }
+        return "0.0.0";
+    }
+
+    private static string? NormalizeVersionString(string? raw)
+    {
+        if (string.IsNullOrWhiteSpace(raw)) return null;
+        string trimmed = raw.Trim().TrimStart('v', 'V');
+        return string.IsNullOrWhiteSpace(trimmed) ? null : trimmed;
+    }
+
+    private static bool VersionsEqual(string? a, string? b)
+    {
+        string? na = NormalizeVersionString(a);
+        string? nb = NormalizeVersionString(b);
+        if (na == null || nb == null) return false;
+        if (Version.TryParse(na, out var va) && Version.TryParse(nb, out var vb))
+        {
+            return va.Major == vb.Major && va.Minor == vb.Minor
+                && Math.Max(0, va.Build) == Math.Max(0, vb.Build);
+        }
+        return string.Equals(na, nb, StringComparison.OrdinalIgnoreCase);
     }
 
     public string BuildClientDiagnosticsSummary()
