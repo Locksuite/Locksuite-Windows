@@ -64,8 +64,12 @@ if (-not [string]::IsNullOrWhiteSpace($remoteTag)) {
     exit 1
 }
 
-& gh release view "v$Version" --repo "Locksuite/Locksuite-Windows" *> $null
-if ($LASTEXITCODE -eq 0) {
+$prevEap = $ErrorActionPreference
+$ErrorActionPreference = "Continue"
+& gh release view "v$Version" --repo "Locksuite/Locksuite-Windows" 2>&1 | Out-Null
+$releaseCheckExit = $LASTEXITCODE
+$ErrorActionPreference = $prevEap
+if ($releaseCheckExit -eq 0) {
     Write-Error "El release v$Version ya existe en GitHub."
     exit 1
 }
