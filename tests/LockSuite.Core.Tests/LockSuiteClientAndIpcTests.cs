@@ -15,16 +15,40 @@ namespace LockSuite.Core.Tests;
 public class LockSuiteClientAndIpcTests
 {
     [Fact]
-    public void DirectoryBuildProps_SetsAssemblyVersion067()
+    public void DirectoryBuildProps_SetsSynchronizedAssemblyVersion()
     {
         var asm = typeof(LockSuiteClient).Assembly;
         var ver = asm.GetName().Version;
         Assert.NotNull(ver);
-        Assert.Equal(new Version(0, 6, 7, 0), ver);
+        Assert.NotEqual(new Version(1, 0, 0, 0), ver);
+        Assert.True(ver >= new Version(0, 6, 7, 0), $"Versión inesperada: {ver}");
 
         var infoVer = asm.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion;
-        Assert.NotNull(infoVer);
-        Assert.StartsWith("0.6.7", infoVer);
+        Assert.False(string.IsNullOrWhiteSpace(infoVer));
+
+        // Si estamos dentro del repo, comprobar coincidencia exacta con Directory.Build.props
+        var dir = new DirectoryInfo(AppContext.BaseDirectory);
+        string? propsPath = null;
+        while (dir != null)
+        {
+            string candidate = Path.Combine(dir.FullName, "Directory.Build.props");
+            if (File.Exists(candidate))
+            {
+                propsPath = candidate;
+                break;
+            }
+            dir = dir.Parent;
+        }
+
+        if (propsPath != null)
+        {
+            string xml = File.ReadAllText(propsPath);
+            var match = System.Text.RegularExpressions.Regex.Match(xml, @"<Version>([^<]+)</Version>");
+            Assert.True(match.Success, "No se encontró <Version> en Directory.Build.props");
+            string expectedVer = match.Groups[1].Value.Trim();
+            Assert.Equal(Version.Parse(expectedVer + ".0"), ver);
+            Assert.StartsWith(expectedVer, infoVer, StringComparison.Ordinal);
+        }
     }
 
     [Fact]
