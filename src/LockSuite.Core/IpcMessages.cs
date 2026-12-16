@@ -8,6 +8,7 @@ namespace LockSuite.Core;
 public static class IpcConstants
 {
     public const string PipeName = "LockSuiteServicePipe";
+    public const int MaxRequestLineChars = 262_144;
 }
 
 public sealed class IpcRequest
@@ -107,6 +108,9 @@ public sealed class ServiceStatusDto
 
     [JsonPropertyName("captivePortalUrl")]
     public string? CaptivePortalUrl { get; set; }
+
+    [JsonPropertyName("serviceVersion")]
+    public string? ServiceVersion { get; set; }
 }
 
 public sealed class StartCaptivePortalResultDto
@@ -203,4 +207,34 @@ public sealed class SetTrialDto
 
     [JsonPropertyName("requireTutorToRemove")]
     public bool RequireTutorToRemove { get; set; }
+}
+
+public sealed class FeedbackRequestDto
+{
+    [JsonPropertyName("message")]
+    public string Message { get; set; } = "";
+
+    [JsonPropertyName("contact")]
+    public string? Contact { get; set; }
+
+    [JsonPropertyName("appVersion")]
+    public string? AppVersion { get; set; }
+
+    [JsonPropertyName("osVersion")]
+    public string? OsVersion { get; set; }
+
+    [JsonPropertyName("screenshotBase64")]
+    public string? ScreenshotBase64 { get; set; }
+
+    [JsonPropertyName("clientDiagnostics")]
+    public string? ClientDiagnostics { get; set; }
+
+    [JsonPropertyName("includeServiceDiagnostics")]
+    public bool IncludeServiceDiagnostics { get; set; } = true;
+}
+
+public sealed class FeedbackResultDto
+{
+    [JsonPropertyName("id")]
+    public string? Id { get; set; }
 }

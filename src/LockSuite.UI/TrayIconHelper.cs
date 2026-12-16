@@ -12,24 +12,33 @@ public sealed class TrayIconHelper : IDisposable
 
     private readonly Action _onOpenRequested;
     private readonly Action _onExitRequested;
+    private readonly Action? _onFeedbackRequested;
     private readonly System.Windows.Forms.ContextMenuStrip _contextMenu;
     private readonly System.Windows.Forms.NotifyIcon _notifyIcon;
     private bool _disposed;
 
-    public TrayIconHelper(Action onOpenRequested, Action onExitRequested)
+    public TrayIconHelper(Action onOpenRequested, Action onExitRequested, Action? onFeedbackRequested = null)
     {
         _onOpenRequested = onOpenRequested ?? throw new ArgumentNullException(nameof(onOpenRequested));
         _onExitRequested = onExitRequested ?? throw new ArgumentNullException(nameof(onExitRequested));
+        _onFeedbackRequested = onFeedbackRequested;
 
         _contextMenu = new System.Windows.Forms.ContextMenuStrip();
 
         var openItem = new System.Windows.Forms.ToolStripMenuItem("Abrir LockSuite");
         openItem.Click += (_, _) => _onOpenRequested();
 
+        _contextMenu.Items.Add(openItem);
+        if (_onFeedbackRequested != null)
+        {
+            var feedbackItem = new System.Windows.Forms.ToolStripMenuItem("Reportar problema...");
+            feedbackItem.Click += (_, _) => _onFeedbackRequested();
+            _contextMenu.Items.Add(feedbackItem);
+        }
+
         var exitItem = new System.Windows.Forms.ToolStripMenuItem("Salir");
         exitItem.Click += (_, _) => _onExitRequested();
 
-        _contextMenu.Items.Add(openItem);
         _contextMenu.Items.Add(new System.Windows.Forms.ToolStripSeparator());
         _contextMenu.Items.Add(exitItem);
 

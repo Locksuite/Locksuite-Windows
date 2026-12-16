@@ -76,11 +76,15 @@ Excluidos: `mail-ads.google.com` (publicidad de Gmail), `meet.google.com` (video
 | Host / patrón | Para qué |
 |---|---|
 | `chat.google.com` | Chat (la app web). `chat.google.com/u/0/` va directo al login |
+| `chat.usercontent.google.com` | Descarga directa de adjuntos y videos de Chat (`/download` tras `get_attachment_url`) |
+| `video-downloads.googleusercontent.com` | Descarga directa de videos adjuntos |
+| `drive-thirdparty.googleusercontent.com` | Íconos de tipo de archivo de adjuntos |
+| `lh*.google.com` | Miniaturas de adjuntos |
 | `client-channel.google.com`, `*-pa.clients6.google.com` (base) | Tiempo real (`signaler-pa`, `chat-pa`), personas (`peoplestack-pa`) |
 | `contacts.google.com` | Tarjetas de contacto |
 | `ci*.googleusercontent.com`, `lh*.googleusercontent.com` (base) | Imágenes y vistas previas |
 
-Excluidos a propósito: **GIFs de Tenor** (`tenor.com`, `media.tenor.com`, `tenor.googleapis.com`: es un buscador de imágenes animadas), `meet.google.com` (videollamadas/"huddles"). El Chat **dentro de Gmail** (`mail.google.com/chat`) necesita además el botón de Gmail.
+Excluidos a propósito: **GIFs de Tenor** (`tenor.com`, `media.tenor.com`, `tenor.googleapis.com`: es un buscador de imágenes animadas), `meet.google.com` (videollamadas/"huddles"), e infraestructura de YouTube (`youtube.googleapis.com`, `www.youtube.com/embed/*`, `*.googlevideo.com`: abrirlos rompería lo kosher; si un video procesado usa el reproductor integrado de YouTube en la vista previa, se puede descargar directo vía `chat.usercontent.google.com` / `video-downloads.googleusercontent.com`). El Chat **dentro de Gmail** (`mail.google.com/chat`) necesita además el botón de Gmail.
 
 ## 7. Google Drive (incluye Documentos, Hojas, Presentaciones y Formularios)
 

@@ -9,6 +9,7 @@ using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Media;
 using LockSuite.Core;
+using LockSuite.UI.Helpers;
 using LockSuite.UI.ViewModels;
 using LockSuite.UI.Views;
 
@@ -34,7 +35,7 @@ public partial class MainWindow : Window
     {
         if (_trayIcon == null)
         {
-            _trayIcon = new TrayIconHelper(RestoreFromTray, ExitFromTray);
+            _trayIcon = new TrayIconHelper(RestoreFromTray, ExitFromTray, OpenFeedbackFromTray);
             _trayIcon.UpdateStatusTooltip($"LockSuite — {ViewModel.StatusMessage}");
         }
 
@@ -69,6 +70,36 @@ public partial class MainWindow : Window
     private void ExitFromTray()
     {
         Dispatcher.Invoke(() => Application.Current.Shutdown());
+    }
+
+    private void OpenFeedbackFromTray()
+    {
+        Dispatcher.Invoke(() =>
+        {
+            EncodedFeedbackImage? preCapture = null;
+            try { preCapture = FeedbackHelper.CaptureScreenForWindow(this); } catch { }
+
+            if (!IsVisible) Show();
+            if (WindowState == WindowState.Minimized) WindowState = WindowState.Normal;
+            Activate();
+            ShowFeedbackDialog(preCapture);
+        });
+    }
+
+    private void BtnOpenFeedback_Click(object sender, RoutedEventArgs e)
+    {
+        EncodedFeedbackImage? preCapture = null;
+        try { preCapture = FeedbackHelper.CaptureScreenForWindow(this); } catch { }
+        ShowFeedbackDialog(preCapture);
+    }
+
+    private void ShowFeedbackDialog(EncodedFeedbackImage? initialScreenshot)
+    {
+        using (ViewModel.PauseRefresh())
+        {
+            var dlg = new FeedbackDialog(ViewModel, initialScreenshot) { Owner = this };
+            dlg.ShowDialog();
+        }
     }
 
     private void OnViewModelPropertyChanged(object? sender, PropertyChangedEventArgs e)

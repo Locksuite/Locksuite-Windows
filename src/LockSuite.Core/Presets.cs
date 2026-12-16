@@ -343,9 +343,13 @@ public static class Presets
     private static readonly string[] ChatDomains = Combine(GoogleCore, new[]
     {
         "chat.google.com",
+        "chat.usercontent.google.com",             // descarga directa de adjuntos y videos de Chat
         "client-channel.google.com",               // canal en tiempo real
         "contacts.google.com",                     // tarjetas de contacto
         "ci*.googleusercontent.com",               // vistas previas de imagenes y enlaces
+        "drive-thirdparty.googleusercontent.com",  // iconos de tipo de archivo de adjuntos
+        "lh*.google.com",                          // miniaturas de adjuntos
+        "video-downloads.googleusercontent.com",   // descarga directa de videos adjuntos
     });
 
     private static readonly string[] DriveDomains = Combine(GoogleCore, new[]
@@ -754,7 +758,7 @@ public static class Presets
             Title = "Google Chat",
             Icon = "💬",
             Description = "Mensajes y espacios de Google Chat (chat.google.com).",
-            Notice = "Sin GIFs animados (Tenor) ni videollamadas (Meet). El chat dentro de Gmail necesita también el botón de Gmail.",
+            Notice = "Sin GIFs animados (Tenor) ni videollamadas (Meet). Si un video no reproduce en vista previa por usar el reproductor de YouTube, se puede descargar directo. El chat dentro de Gmail necesita también el botón de Gmail.",
             OpenUrl = "https://chat.google.com/u/0/"
         },
         new PresetDefinition

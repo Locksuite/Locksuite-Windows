@@ -2,6 +2,8 @@ using System;
 using System.Collections.Generic;
 using System.Collections.ObjectModel;
 using System.Linq;
+using System.Reflection;
+using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
 using System.Windows.Threading;
@@ -53,6 +55,7 @@ public sealed class MainViewModel : ViewModelBase
     private string _activeTab = "Inicio";
     private WindowsServiceState _serviceState = WindowsServiceState.Unknown;
     private string? _lastIpcError;
+    private string? _serviceVersion;
 
     /// <summary>Se dispara (una vez) cuando la prueba venció y espera la decisión del usuario.</summary>
     public event Action? TrialAwaitingDecision;
@@ -582,6 +585,7 @@ public sealed class MainViewModel : ViewModelBase
                 SniAllowedConnections = status.SniAllowedConnections;
                 SniBlockedConnections = status.SniBlockedConnections;
                 IsNrptApplied = status.IsNrptApplied;
+                _serviceVersion = status.ServiceVersion;
                 FailClosed = status.FailClosed;
                 LearningMode = status.LearningMode;
                 IsPasswordConfigured = status.IsPasswordConfigured;
@@ -1213,4 +1217,41 @@ public sealed class MainViewModel : ViewModelBase
         }
         return result;
     }
+
+    public string GetClientAppVersion()
+    {
+        if (!string.IsNullOrWhiteSpace(_serviceVersion))
+        {
+            return _serviceVersion!;
+        }
+
+        var ver = Assembly.GetExecutingAssembly().GetName().Version;
+        if (ver != null)
+        {
+            return $"{ver.Major}.{ver.Minor}.{Math.Max(0, ver.Build)}";
+        }
+        return "0.6.7";
+    }
+
+    public string BuildClientDiagnosticsSummary()
+    {
+        var sb = new StringBuilder();
+        sb.AppendLine($"UI Version: {GetClientAppVersion()}");
+        sb.AppendLine($"Service Version: {_serviceVersion ?? "(desconocida)"}");
+        sb.AppendLine($"SCM Service State: {_serviceState}");
+        sb.AppendLine($"Connected: {IsConnected} | ActiveTab: {ActiveTab}");
+        sb.AppendLine($"StatusMessage: {StatusMessage}");
+        if (!string.IsNullOrWhiteSpace(_lastIpcError))
+        {
+            sb.AppendLine($"LastIpcError: {_lastIpcError}");
+        }
+        sb.AppendLine($"WFP: {IsWfpActive} | Simulation: {IsSimulationMode} | DNS: {IsDnsListening} | NRPT: {IsNrptApplied}");
+        sb.AppendLine($"SNI Enabled: {SniInspectionEnabled} | SNI Active: {IsSniProxyActive} (OK={SniAllowedConnections}, Block={SniBlockedConnections})");
+        sb.AppendLine($"CaptivePortal: {CaptivePortalActive} | AllowLocalNetwork: {AllowLocalNetwork} | LearningMode: {LearningMode}");
+        sb.AppendLine($"RecentBlocked cached: {RecentBlocked.Count}");
+        return sb.ToString();
+    }
+
+    public Task<(bool Success, FeedbackResultDto? Result, string? Error)> SendFeedbackAsync(FeedbackRequestDto request)
+        => _client.SendFeedbackAsync(request);
 }

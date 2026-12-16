@@ -223,8 +223,20 @@
                     </RadioButton>
                 </StackPanel>
 
-                <!-- Bottom Settings Gear (Admin Password Required on Click) -->
+                <!-- Bottom Feedback + Settings Gear (Admin Password Required on Settings) -->
                 <StackPanel Grid.Row="2" Margin="12,0,12,16">
+                    <Button x:Name="BtnOpenFeedback" Style="{StaticResource GearButtonStyle}"
+                            Click="BtnOpenFeedback_Click" Margin="0,0,0,6"
+                            ToolTip="Enviar un reporte de error o comentario con captura de pantalla">
+                        <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                            <Viewbox Width="18" Height="18" Margin="0,0,12,0">
+                                <Path Fill="#444746"
+                                      Data="M20,2H4C2.9,2,2,2.9,2,4v18l4-4h14c1.1,0,2-0.9,2-2V4C22,2.9,21.1,2,20,2z M13,14h-2v-2h2V14z M13,10h-2V6h2V10z"/>
+                            </Viewbox>
+                            <TextBlock Text="Reportar problema" FontSize="13.5" FontWeight="Medium" VerticalAlignment="Center"/>
+                        </StackPanel>
+                    </Button>
+
                     <Border Height="1" Background="#DDE3EA" Margin="4,0,4,10"/>
 
                     <Button x:Name="BtnConfigGear" Style="{StaticResource GearButtonStyle}"
@@ -295,11 +307,20 @@
                 <!-- Disconnected warning -->
                 <Border Background="#FCE8E6" BorderBrush="#F2B8B5" BorderThickness="1" CornerRadius="12" Padding="14,10" Margin="0,0,0,10"
                         Visibility="{Binding IsConnected, Converter={StaticResource InverseBoolToVis}}">
-                    <StackPanel Orientation="Horizontal">
-                        <TextBlock Text="⛔" FontSize="16" Margin="0,0,10,0" VerticalAlignment="Center"/>
-                        <TextBlock TextWrapping="Wrap" Foreground="#8C1D18" FontSize="13" VerticalAlignment="Center"
-                                   Text="{Binding DisconnectedBannerText}"/>
-                    </StackPanel>
+                    <Grid>
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*"/>
+                            <ColumnDefinition Width="Auto"/>
+                        </Grid.ColumnDefinitions>
+                        <StackPanel Grid.Column="0" Orientation="Horizontal" VerticalAlignment="Center">
+                            <TextBlock Text="⛔" FontSize="16" Margin="0,0,10,0" VerticalAlignment="Center"/>
+                            <TextBlock TextWrapping="Wrap" Foreground="#8C1D18" FontSize="13" VerticalAlignment="Center"
+                                       Text="{Binding DisconnectedBannerText}"/>
+                        </StackPanel>
+                        <Button Grid.Column="1" Content="Reportar este error" Style="{StaticResource M3OutlinedButtonStyle}"
+                                Foreground="#8C1D18" BorderBrush="#F2B8B5" Margin="12,0,0,0" Padding="12,6" Height="32" FontSize="12"
+                                VerticalAlignment="Center" Click="BtnOpenFeedback_Click"/>
+                    </Grid>
                 </Border>
 
                 <!-- Simulation mode warning -->
@@ -315,11 +336,20 @@
                 <!-- DNS Port 53 conflict warning -->
                 <Border Background="#FEF7E0" BorderBrush="#FDD663" BorderThickness="1" CornerRadius="12" Padding="14,10" Margin="0,0,0,10"
                         Visibility="{Binding IsDnsDown, Converter={StaticResource BoolToVis}}">
-                    <StackPanel Orientation="Horizontal">
-                        <TextBlock Text="⚠️" FontSize="16" Margin="0,0,10,0" VerticalAlignment="Center"/>
-                        <TextBlock TextWrapping="Wrap" Foreground="#7A4F01" FontSize="13" VerticalAlignment="Center"
-                                   Text="El resolutor DNS local no está escuchando (otro programa ocupa el puerto 53). La red sigue bloqueada hasta resolverlo."/>
-                    </StackPanel>
+                    <Grid>
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*"/>
+                            <ColumnDefinition Width="Auto"/>
+                        </Grid.ColumnDefinitions>
+                        <StackPanel Grid.Column="0" Orientation="Horizontal" VerticalAlignment="Center">
+                            <TextBlock Text="⚠️" FontSize="16" Margin="0,0,10,0" VerticalAlignment="Center"/>
+                            <TextBlock TextWrapping="Wrap" Foreground="#7A4F01" FontSize="13" VerticalAlignment="Center"
+                                       Text="El resolutor DNS local no está escuchando (otro programa ocupa el puerto 53). La red sigue bloqueada hasta resolverlo."/>
+                        </StackPanel>
+                        <Button Grid.Column="1" Content="Reportar error" Style="{StaticResource M3OutlinedButtonStyle}"
+                                Foreground="#7A4F01" BorderBrush="#FDD663" Margin="12,0,0,0" Padding="12,6" Height="32" FontSize="12"
+                                VerticalAlignment="Center" Click="BtnOpenFeedback_Click"/>
+                    </Grid>
                 </Border>
 
                 <!-- Captive portal active bar -->
@@ -670,6 +700,22 @@
                                 <TextBlock Margin="0,6,0,0" FontSize="13" Foreground="#444746" TextWrapping="Wrap"
                                            Text="Pedile al administrador que ingrese su contraseña en el ícono de engranaje (Configuración) abajo a la izquierda, desde donde puede habilitar aplicaciones, agregar dominios o aprobar bloqueos recientes."/>
                             </StackPanel>
+                        </Border>
+
+                        <Border Background="#E8F0FE" CornerRadius="16" Padding="18" Margin="0,0,0,12" BorderBrush="#A8C7FA" BorderThickness="1">
+                            <Grid>
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*"/>
+                                    <ColumnDefinition Width="Auto"/>
+                                </Grid.ColumnDefinitions>
+                                <StackPanel Grid.Column="0" Margin="0,0,16,0">
+                                    <TextBlock Text="¿Encontraste un error o algo dejó de funcionar?" FontSize="15" FontWeight="SemiBold" Foreground="#041E49"/>
+                                    <TextBlock Margin="0,6,0,0" FontSize="13" Foreground="#041E49" TextWrapping="Wrap"
+                                               Text="Podés mandarnos una captura de pantalla y el diagnóstico automático en un clic (no pide contraseña ni abre el navegador)."/>
+                                </StackPanel>
+                                <Button Grid.Column="1" Content="Reportar problema" Style="{StaticResource M3FilledButtonStyle}"
+                                        VerticalAlignment="Center" Click="BtnOpenFeedback_Click"/>
+                            </Grid>
                         </Border>
                     </StackPanel>
                 </ScrollViewer>

@@ -303,4 +303,62 @@ public sealed class LockSuiteClient
         var resp = await SendCommandAsync("SetTrial", payload: payload, sessionToken: sessionToken);
         return (resp.Success, resp.ErrorMessage);
     }
+
+    // ----------------- Reporte de errores / Feedback -----------------
+
+    /// <summary>Envía un reporte de error o feedback a través del servicio (no requiere contraseña de tutor).</summary>
+    public async Task<(bool Success, FeedbackResultDto? Result, string? Error)> SendFeedbackAsync(
+        FeedbackRequestDto request,
+        int timeoutMs = 25_000)
+    {
+        if (request == null) return (false, null, "El reporte está vacío.");
+
+        string payload = JsonSerializer.Serialize(request);
+        int envelopeBytes = IpcEncoding.GetByteCount(IpcRequest.Serialize(new IpcRequest
+        {
+            Command = "SendFeedback",
+            Payload = payload
+        }));
+
+        if (envelopeBytes > IpcConstants.MaxRequestLineChars - 256 && !string.IsNullOrEmpty(request.ClientDiagnostics))
+        {
+            int overflow = envelopeBytes - (IpcConstants.MaxRequestLineChars - 512);
+            int targetDiagLen = Math.Max(0, request.ClientDiagnostics.Length - overflow);
+            var trimmed = new FeedbackRequestDto
+            {
+                Message = request.Message,
+                Contact = request.Contact,
+                AppVersion = request.AppVersion,
+                OsVersion = request.OsVersion,
+                ScreenshotBase64 = request.ScreenshotBase64,
+                ClientDiagnostics = targetDiagLen > 0 ? request.ClientDiagnostics[..targetDiagLen] : null,
+                IncludeServiceDiagnostics = request.IncludeServiceDiagnostics
+            };
+            payload = JsonSerializer.Serialize(trimmed);
+            envelopeBytes = IpcEncoding.GetByteCount(IpcRequest.Serialize(new IpcRequest
+            {
+                Command = "SendFeedback",
+                Payload = payload
+            }));
+        }
+
+        if (envelopeBytes > IpcConstants.MaxRequestLineChars)
+        {
+            return (false, null, "El reporte con la captura supera el tamaño máximo del canal interno. Guardalo como .zip local.");
+        }
+
+        var resp = await SendCommandAsync("SendFeedback", payload: payload, timeoutMs: timeoutMs);
+        if (!resp.Success)
+        {
+            return (false, null, resp.ErrorMessage ?? "No se pudo enviar el reporte.");
+        }
+
+        FeedbackResultDto? dto = null;
+        if (!string.IsNullOrWhiteSpace(resp.Payload))
+        {
+            try { dto = JsonSerializer.Deserialize<FeedbackResultDto>(resp.Payload, JsonOpts); }
+            catch { }
+        }
+        return (true, dto, null);
+    }
 }

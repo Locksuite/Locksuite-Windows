@@ -2,15 +2,14 @@ using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
-using System.Net;
 using System.Net.Http;
 using System.Net.Http.Headers;
-using System.Net.Sockets;
 using System.Security.Cryptography;
 using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
 using LockSuite.Service.Dns;
+using LockSuite.Service.Network;
 using Microsoft.Extensions.Logging;
 
 namespace LockSuite.Service.Updates;
@@ -75,59 +74,8 @@ public sealed class UpdateManager : IDisposable
         return clean.EndsWith(".githubusercontent.com", StringComparison.Ordinal);
     }
 
-    private async ValueTask<Stream> ConnectWithFilterAsync(SocketsHttpConnectionContext context, CancellationToken ct)
-    {
-        string host = context.DnsEndPoint.Host;
-        if (!IsAllowedUpdateHost(host))
-        {
-            throw new HttpRequestException($"Host de actualización no permitido: {host}");
-        }
-
-        IReadOnlyList<IPAddress> ips = Array.Empty<IPAddress>();
-        if (_dnsResolver != null)
-        {
-            ips = await _dnsResolver.ResolveUpstreamIpsAsync(host, ct);
-        }
-
-        if (ips.Count == 0)
-        {
-            try
-            {
-                ips = await System.Net.Dns.GetHostAddressesAsync(host, ct);
-            }
-            catch (Exception ex)
-            {
-                throw new HttpRequestException($"No se pudo resolver el host de actualización '{host}'.", ex);
-            }
-        }
-
-        Exception? lastEx = null;
-        foreach (var rawIp in ips)
-        {
-            if (DnsResolver.IsPrivateOrSpecialIp(rawIp))
-            {
-                continue;
-            }
-
-            Socket? socket = null;
-            try
-            {
-                socket = new Socket(rawIp.AddressFamily, SocketType.Stream, ProtocolType.Tcp)
-                {
-                    NoDelay = true
-                };
-                await socket.ConnectAsync(new IPEndPoint(rawIp, context.DnsEndPoint.Port), ct);
-                return new NetworkStream(socket, ownsSocket: true);
-            }
-            catch (Exception ex)
-            {
-                lastEx = ex;
-                try { socket?.Dispose(); } catch { }
-            }
-        }
-
-        throw new HttpRequestException($"No se pudo conectar a ningún endpoint público válido para '{host}'.", lastEx);
-    }
+    private ValueTask<Stream> ConnectWithFilterAsync(SocketsHttpConnectionContext context, CancellationToken ct)
+        => UpstreamHttpConnector.ConnectAsync(context, IsAllowedUpdateHost, _dnsResolver, "actualización", ct);
 
     public void StartPeriodicChecks()
     {

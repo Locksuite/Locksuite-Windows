@@ -277,9 +277,13 @@ fonts.gstatic.com
 fonts.googleapis.com
 lh*.googleusercontent.com
 chat.google.com
+chat.usercontent.google.com
 client-channel.google.com
 contacts.google.com
 ci*.googleusercontent.com
+drive-thirdparty.googleusercontent.com
+lh*.google.com
+video-downloads.googleusercontent.com
 # --- Google Drive (google-drive) ---
 accounts.google.com
 accounts.google.com.ar

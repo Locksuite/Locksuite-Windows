@@ -5,6 +5,7 @@ using System.Linq;
 using LockSuite.Core;
 using LockSuite.Service.Config;
 using LockSuite.Service.Dns;
+using LockSuite.Service.Feedback;
 using LockSuite.Service.Ipc;
 using LockSuite.Service.Learning;
 using LockSuite.Service.Proxy;
@@ -22,7 +23,7 @@ public static class Program
 {
     public const string ServiceName = "LockSuiteService";
     public const string DisplayName = "LockSuite Filtering Service";
-    public const string Version = "0.6.6";
+    public const string Version = "0.6.7";
 
     public static int Main(string[] args)
     {
@@ -134,6 +135,15 @@ public static class Program
                         () => sp.GetRequiredService<DnsResolver>().IsListening,
                         isHostAllowed: host => sp.GetRequiredService<ConfigManager>().IsAllowed(host),
                         isHostHardBlocked: host => sp.GetRequiredService<ConfigManager>().IsHardBlocked(host)));
+                services.AddSingleton<FeedbackManager>(sp => new FeedbackManager(
+                    sp.GetRequiredService<ILogger<FeedbackManager>>(),
+                    sp.GetRequiredService<ConfigManager>(),
+                    sp.GetRequiredService<IWfpManager>(),
+                    sp.GetRequiredService<DnsResolver>(),
+                    sp.GetRequiredService<LearningManager>(),
+                    sp.GetRequiredService<DnsConfigurator>(),
+                    sp.GetRequiredService<SniProxy>(),
+                    sp.GetRequiredService<LockSuite.Service.CaptivePortal.CaptivePortalManager>()));
                 services.AddSingleton<NamedPipeServer>(sp => new NamedPipeServer(
                     sp.GetRequiredService<ILogger<NamedPipeServer>>(),
                     sp.GetRequiredService<ConfigManager>(),
@@ -145,7 +155,8 @@ public static class Program
                     null,
                     sp.GetRequiredService<LockSuite.Service.CaptivePortal.CaptivePortalManager>(),
                     sp.GetRequiredService<SniProxy>(),
-                    sp.GetRequiredService<DnsConfigurator>()));
+                    sp.GetRequiredService<DnsConfigurator>(),
+                    sp.GetRequiredService<FeedbackManager>()));
                 services.AddSingleton<UpdateManager>(sp => new UpdateManager(
                     sp.GetRequiredService<ILogger<UpdateManager>>(),
                     null,

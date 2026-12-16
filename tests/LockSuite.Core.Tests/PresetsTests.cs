@@ -236,14 +236,31 @@ public class PresetsTests
 
     [Theory]
     [InlineData("chat.google.com")]
+    [InlineData("chat.usercontent.google.com")]
     [InlineData("accounts.google.com")]
     [InlineData("peoplestack-pa.clients6.google.com")]
     [InlineData("chat-pa.clients6.google.com")]
     [InlineData("lh3.googleusercontent.com")]
+    [InlineData("ci3.googleusercontent.com")]
+    [InlineData("drive-thirdparty.googleusercontent.com")]
+    [InlineData("lh3.google.com")]
+    [InlineData("video-downloads.googleusercontent.com")]
     [InlineData("1.client-channel.google.com")]
     [InlineData("www.gstatic.com")]
     public void Chat_AllowsWhatItNeeds(string host)
         => Assert.True(ConfigWith(Presets.IdGoogleChat).IsAllowed(host), host);
+
+    [Fact]
+    public void Chat_KeepsYouTubeAndBroadUsercontentBlocked()
+    {
+        var chat = ConfigWith(Presets.IdGoogleChat);
+        Assert.False(chat.IsAllowed("usercontent.google.com"));
+        Assert.False(chat.IsAllowed("random.usercontent.google.com"));
+        Assert.False(chat.IsAllowed("youtube.googleapis.com"));
+        Assert.False(chat.IsAllowed("www.youtube.com"));
+        Assert.False(chat.IsAllowed("rr1---sn-abc.googlevideo.com"));
+        Assert.False(chat.IsAllowed("i.ytimg.com"));
+    }
 
     [Theory]
     [InlineData("drive.google.com")]

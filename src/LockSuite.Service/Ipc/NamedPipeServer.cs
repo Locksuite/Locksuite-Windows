@@ -10,6 +10,7 @@ using System.Threading.Tasks;
 using LockSuite.Core;
 using LockSuite.Service.Config;
 using LockSuite.Service.Dns;
+using LockSuite.Service.Feedback;
 using LockSuite.Service.Learning;
 using LockSuite.Service.Proxy;
 using LockSuite.Service.Security;
@@ -21,7 +22,7 @@ namespace LockSuite.Service.Ipc;
 
 public sealed class NamedPipeServer : IDisposable
 {
-    private const int MaxRequestLineChars = 262_144; // 256 KB máx por petición (cierra DoS OOM)
+    private const int MaxRequestLineChars = IpcConstants.MaxRequestLineChars; // 256 KB máx por petición (cierra DoS OOM)
     private const int MaxConcurrentClients = 32;
 
     private readonly ILogger<NamedPipeServer> _logger;
@@ -34,6 +35,7 @@ public sealed class NamedPipeServer : IDisposable
     private readonly LockSuite.Service.CaptivePortal.CaptivePortalManager? _captivePortal;
     private readonly SniProxy? _sniProxy;
     private readonly DnsConfigurator? _dnsConfigurator;
+    private readonly FeedbackManager? _feedbackManager;
     private readonly string _pipeName;
 
     private CancellationTokenSource? _cts;
@@ -51,7 +53,8 @@ public sealed class NamedPipeServer : IDisposable
         string? pipeName = null,
         LockSuite.Service.CaptivePortal.CaptivePortalManager? captivePortal = null,
         SniProxy? sniProxy = null,
-        DnsConfigurator? dnsConfigurator = null)
+        DnsConfigurator? dnsConfigurator = null,
+        FeedbackManager? feedbackManager = null)
     {
         _logger = logger;
         _configManager = configManager;
@@ -63,6 +66,7 @@ public sealed class NamedPipeServer : IDisposable
         _captivePortal = captivePortal;
         _sniProxy = sniProxy;
         _dnsConfigurator = dnsConfigurator;
+        _feedbackManager = feedbackManager;
         _pipeName = pipeName ?? IpcConstants.PipeName;
     }
 
@@ -337,6 +341,40 @@ public sealed class NamedPipeServer : IDisposable
             }
         }
 
+        if (string.Equals(request.Command, "SendFeedback", StringComparison.Ordinal))
+        {
+            try
+            {
+                if (_feedbackManager == null)
+                {
+                    return IpcResponse.Fail("El envío de reportes no está disponible en esta instancia.");
+                }
+
+                var dto = JsonSerializer.Deserialize<FeedbackRequestDto>(request.Payload ?? "{}");
+                if (dto == null)
+                {
+                    return IpcResponse.Fail("Datos de reporte inválidos.");
+                }
+
+                var (ok, result, error) = await _feedbackManager.SendFeedbackAsync(dto, ct);
+                if (!ok)
+                {
+                    return IpcResponse.Fail(error ?? "No se pudo enviar el reporte.");
+                }
+
+                return IpcResponse.Ok(result != null ? JsonSerializer.Serialize(result) : null);
+            }
+            catch (JsonException)
+            {
+                return IpcResponse.Fail("Formato de reporte inválido.");
+            }
+            catch (Exception ex)
+            {
+                _logger.LogError(ex, "Error al procesar SendFeedback");
+                return IpcResponse.Fail($"Error interno: {ex.Message}");
+            }
+        }
+
         return ProcessRequest(request);
     }
 
@@ -372,7 +410,8 @@ public sealed class NamedPipeServer : IDisposable
                         SniAllowedConnections = _sniProxy?.AllowedConnections ?? 0,
                         SniBlockedConnections = _sniProxy?.BlockedConnections ?? 0,
                         IsNrptApplied = _dnsConfigurator?.IsNrptApplied ?? false,
-                        CaptivePortalUrl = _captivePortal?.LastDetectedPortalUrl
+                        CaptivePortalUrl = _captivePortal?.LastDetectedPortalUrl,
+                        ServiceVersion = Program.Version
                     };
                     return IpcResponse.Ok(JsonSerializer.Serialize(status));
 
