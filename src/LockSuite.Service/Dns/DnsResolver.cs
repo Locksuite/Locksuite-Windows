@@ -59,7 +59,8 @@ public sealed class DnsResolver : IDisposable
     private const int UpstreamTimeoutMs = 3000;
     private const int PrimaryUpstreamWithFallbackTimeoutMs = 1200;
     private const int TcpClientTimeoutMs = 5000;
-    private const int MaxBindAttempts = 3;
+    private const int MaxBindAttempts = 5;
+    private const int BindRetryDelayMs = 500;
     private static readonly TimeSpan FallbackPreferenceDuration = TimeSpan.FromMinutes(3);
 
     private static readonly string[] DirectDomainsOrSubdomains =
@@ -240,14 +241,14 @@ public sealed class DnsResolver : IDisposable
                     TryStartTcpListener((IPEndPoint)socket.LocalEndPoint!, cts.Token);
                     return;
                 }
-                catch (Exception ex)
+                    catch (Exception ex)
                 {
                     try { socket?.Dispose(); } catch { /* best-effort */ }
                     _logger.LogError(ex, "Fallo al enlazar el resolutor DNS en {Endpoint} (intento {Attempt}/{Max})",
                         _listenEndpoint, attempt, MaxBindAttempts);
                     if (attempt < MaxBindAttempts)
                     {
-                        if (_disposeSignal.Wait(1000)) return;
+                        if (_disposeSignal.Wait(BindRetryDelayMs)) return;
                     }
                 }
             }

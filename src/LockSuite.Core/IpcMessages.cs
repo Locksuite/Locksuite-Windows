@@ -179,6 +179,30 @@ public sealed class TogglePackDto
     public bool Enabled { get; set; }
 }
 
+public sealed class SetBrowserExtensionDto
+{
+    [JsonPropertyName("id")]
+    public string Id { get; set; } = "";
+
+    [JsonPropertyName("enabled")]
+    public bool Enabled { get; set; }
+}
+
+public sealed class SetBrowserExtensionResultDto
+{
+    [JsonPropertyName("id")]
+    public string Id { get; set; } = "";
+
+    [JsonPropertyName("enabled")]
+    public bool Enabled { get; set; }
+
+    [JsonPropertyName("warning")]
+    public string? Warning { get; set; }
+
+    [JsonPropertyName("enabledExtensions")]
+    public List<string> EnabledExtensions { get; set; } = new();
+}
+
 public sealed class BlockedDomainEvent
 {
     [JsonPropertyName("domain")]

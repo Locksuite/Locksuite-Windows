@@ -125,6 +125,9 @@ public sealed class ConfigManager
             LearningMode = src.LearningMode,
             AllowLocalNetwork = src.AllowLocalNetwork,
             SniInspectionEnabled = src.SniInspectionEnabled,
+            EnabledExtensions = src.EnabledExtensions != null
+                ? new System.Collections.Generic.List<string>(src.EnabledExtensions)
+                : null,
             Packs = new System.Collections.Generic.List<DomainPack>(src.Packs?.Count ?? 0)
         };
 
@@ -308,6 +311,65 @@ public sealed class ConfigManager
             CommitCandidateNoNotify(candidate);
             _logger.LogInformation("Inspección SNI {Status}", enabled ? "activada" : "desactivada");
             NotifyConfigChanged(CloneConfig(candidate), revokeDynamicIps: false);
+        }
+    }
+
+    /// <summary>Devuelve los IDs canonicos de extensiones aprobadas actualmente habilitadas.</summary>
+    public System.Collections.Generic.IReadOnlyList<string> GetEnabledExtensions()
+    {
+        lock (_lock)
+        {
+            return ExtensionsCatalog.NormalizeEnabledIds(
+                _currentConfig.EnabledExtensions ?? ExtensionsCatalog.DefaultEnabledIds());
+        }
+    }
+
+    /// <summary>
+    /// Habilita o deshabilita una extension curada del catalogo de LockSuite.
+    /// Solo acepta IDs presentes en <see cref="ExtensionsCatalog"/>.
+    /// </summary>
+    public bool SetExtensionEnabled(string extensionId, bool enabled, out string? errorMessage)
+    {
+        errorMessage = null;
+        var def = ExtensionsCatalog.Find(extensionId);
+        if (def is null)
+        {
+            errorMessage = $"Extensión desconocida: '{extensionId}'.";
+            return false;
+        }
+
+        lock (_mutationLock)
+        {
+            var candidate = CloneCurrentConfig();
+            var list = ExtensionsCatalog.NormalizeEnabledIds(
+                candidate.EnabledExtensions ?? ExtensionsCatalog.DefaultEnabledIds());
+
+            bool alreadyEnabled = list.Exists(id => string.Equals(id, def.Id, StringComparison.OrdinalIgnoreCase));
+            if (enabled && !alreadyEnabled)
+            {
+                list.Add(def.Id);
+            }
+            else if (!enabled && alreadyEnabled)
+            {
+                list.RemoveAll(id => string.Equals(id, def.Id, StringComparison.OrdinalIgnoreCase));
+            }
+
+            candidate.EnabledExtensions = ExtensionsCatalog.NormalizeEnabledIds(list);
+            try
+            {
+                SaveToDisk(candidate);
+            }
+            catch (Exception ex)
+            {
+                errorMessage = $"No se pudo guardar la configuración en disco: {ex.Message}";
+                _logger.LogError(ex, "Fallo al guardar SetExtensionEnabled('{Id}') en disco.", def.Id);
+                return false;
+            }
+
+            CommitCandidateNoNotify(candidate);
+            _logger.LogInformation("Extensión '{Id}' {Status}", def.Id, enabled ? "habilitada" : "deshabilitada");
+            NotifyConfigChanged(CloneConfig(candidate), revokeDynamicIps: false);
+            return true;
         }
     }
 

@@ -23,8 +23,9 @@ public partial class MainWindow : Window
 
     private MainViewModel ViewModel => (MainViewModel)DataContext;
     private TrayIconHelper? _trayIcon;
+    private readonly System.Windows.Threading.DispatcherTimer _dnsDownNotifyTimer;
+    private bool _dnsDownNotified;
     private bool _trialHandling;
-    private bool _wasDnsDown;
     private bool _explicitExit;
     private bool _isSessionEnding;
     private bool _closeToTrayNotified;
@@ -34,6 +35,22 @@ public partial class MainWindow : Window
     public MainWindow()
     {
         InitializeComponent();
+        _dnsDownNotifyTimer = new System.Windows.Threading.DispatcherTimer
+        {
+            Interval = TimeSpan.FromSeconds(4)
+        };
+        _dnsDownNotifyTimer.Tick += (_, _) =>
+        {
+            _dnsDownNotifyTimer.Stop();
+            if (ViewModel.IsDnsDown && !_dnsDownNotified)
+            {
+                _dnsDownNotified = true;
+                _trayIcon?.ShowNotification(
+                    "Resolutor DNS detenido",
+                    "El puerto 53 está ocupado por otro programa. La red sigue bloqueada hasta resolverlo.",
+                    isWarning: true);
+            }
+        };
         Loaded += OnWindowLoaded;
     }
 
@@ -45,7 +62,6 @@ public partial class MainWindow : Window
             _trayIcon.UpdateStatusTooltip(ViewModel.TrayTooltipText);
         }
 
-        _wasDnsDown = ViewModel.IsDnsDown;
         ViewModel.TrialAwaitingDecision += OnTrialAwaiting;
         ViewModel.UpdateInstallingDetected += OnUpdateInstallingDetected;
         ViewModel.PropertyChanged += OnViewModelPropertyChanged;
@@ -75,6 +91,7 @@ public partial class MainWindow : Window
 
     protected override void OnClosed(EventArgs e)
     {
+        _dnsDownNotifyTimer.Stop();
         ViewModel.TrialAwaitingDecision -= OnTrialAwaiting;
         ViewModel.UpdateInstallingDetected -= OnUpdateInstallingDetected;
         ViewModel.PropertyChanged -= OnViewModelPropertyChanged;
@@ -280,15 +297,18 @@ public partial class MainWindow : Window
     {
         if (e.PropertyName == nameof(MainViewModel.IsDnsDown))
         {
-            bool isDnsDown = ViewModel.IsDnsDown;
-            if (isDnsDown && !_wasDnsDown)
+            if (ViewModel.IsDnsDown)
             {
-                _trayIcon?.ShowNotification(
-                    "Resolutor DNS detenido",
-                    "El puerto 53 está ocupado por otro programa. La red sigue bloqueada hasta resolverlo.",
-                    isWarning: true);
+                if (!_dnsDownNotified && !_dnsDownNotifyTimer.IsEnabled)
+                {
+                    _dnsDownNotifyTimer.Start();
+                }
             }
-            _wasDnsDown = isDnsDown;
+            else
+            {
+                _dnsDownNotifyTimer.Stop();
+                _dnsDownNotified = false;
+            }
         }
         else if (e.PropertyName == nameof(MainViewModel.TrayTooltipText))
         {
@@ -309,11 +329,13 @@ public partial class MainWindow : Window
     {
         ViewInicio.Visibility = tag == "Inicio" ? Visibility.Visible : Visibility.Collapsed;
         ViewPortalCautivo.Visibility = tag == "PortalCautivo" ? Visibility.Visible : Visibility.Collapsed;
+        ViewExtensiones.Visibility = tag == "Extensiones" ? Visibility.Visible : Visibility.Collapsed;
         ViewAyuda.Visibility = tag == "Ayuda" ? Visibility.Visible : Visibility.Collapsed;
         ViewAdmin.Visibility = Visibility.Collapsed;
 
         NavInicio.IsChecked = tag == "Inicio";
         NavPortalCautivo.IsChecked = tag == "PortalCautivo";
+        NavExtensiones.IsChecked = tag == "Extensiones";
         NavAyuda.IsChecked = tag == "Ayuda";
         BtnConfigGear.Background = Brushes.Transparent;
         ViewModel.ActiveTab = tag;
@@ -323,11 +345,13 @@ public partial class MainWindow : Window
     {
         ViewInicio.Visibility = Visibility.Collapsed;
         ViewPortalCautivo.Visibility = Visibility.Collapsed;
+        ViewExtensiones.Visibility = Visibility.Collapsed;
         ViewAyuda.Visibility = Visibility.Collapsed;
         ViewAdmin.Visibility = Visibility.Visible;
 
         NavInicio.IsChecked = false;
         NavPortalCautivo.IsChecked = false;
+        NavExtensiones.IsChecked = false;
         NavAyuda.IsChecked = false;
         BtnConfigGear.Background = GearActiveBrush;
         ViewModel.ActiveTab = "Admin";
@@ -1046,6 +1070,41 @@ public partial class MainWindow : Window
                 MessageBox.Show(this, err ?? "No se pudo cerrar el modo portal cautivo.", "Error", MessageBoxButton.OK, MessageBoxImage.Warning);
             }
         }, "Finalizar portal cautivo");
+
+    // ----------------- Extensiones aprobadas del navegador -----------------
+
+    private async void BtnToggleExtension_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is not FrameworkElement el || el.Tag is not ExtensionItemViewModel item) return;
+
+        await RunSafeAsync(async () =>
+        {
+            var (ok, _, err) = await ViewModel.ToggleBrowserExtensionAsync(item);
+            if (!ok && !string.IsNullOrWhiteSpace(err))
+            {
+                MessageBox.Show(this, err, "Extensiones", MessageBoxButton.OK, MessageBoxImage.Warning);
+            }
+        }, "Cambiar extensión");
+    }
+
+    private void BtnCopyExtensionDetailsUrl_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is not FrameworkElement el || el.Tag is not ExtensionItemViewModel item) return;
+        if (string.IsNullOrWhiteSpace(item.ChromeDetailsUrl)) return;
+
+        try
+        {
+            Clipboard.SetText(item.ChromeDetailsUrl);
+            item.LastFeedbackIsWarning = false;
+            item.LastFeedback = $"Ruta copiada: {item.ChromeDetailsUrl} — Pegala en la barra de direcciones de Chrome/Brave (o abrí edge://extensions en Edge) y activá «Permitir secuencias de comandos de usuario».";
+        }
+        catch (Exception ex)
+        {
+            MessageBox.Show(this,
+                $"No se pudo copiar al portapapeles ({ex.Message}).\n\nAbrí manualmente:\n{item.ChromeDetailsUrl}",
+                "Copiar ruta", MessageBoxButton.OK, MessageBoxImage.Information);
+        }
+    }
 
     // ----------------- Modo de prueba (trial) -----------------
 

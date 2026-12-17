@@ -2,6 +2,7 @@ using System;
 using System.Net.NetworkInformation;
 using System.Threading;
 using System.Threading.Tasks;
+using LockSuite.Service.Browsers;
 using LockSuite.Service.CaptivePortal;
 using LockSuite.Service.Config;
 using LockSuite.Service.Dns;
@@ -28,6 +29,7 @@ public sealed class Worker : BackgroundService
     private readonly TrialManager _trialManager;
     private readonly SniProxy? _sniProxy;
     private readonly CaptivePortalManager? _captivePortal;
+    private readonly BrowserExtensionPolicyManager? _extensionPolicyManager;
     private readonly bool _testWfpMode;
     private readonly object _networkChangeLock = new();
     private readonly object _networkRefreshLock = new();
@@ -45,7 +47,8 @@ public sealed class Worker : BackgroundService
         TrialManager trialManager,
         SniProxy? sniProxy = null,
         CaptivePortalManager? captivePortal = null,
-        bool testWfpMode = false)
+        bool testWfpMode = false,
+        BrowserExtensionPolicyManager? extensionPolicyManager = null)
     {
         _logger = logger;
         _configManager = configManager;
@@ -58,6 +61,7 @@ public sealed class Worker : BackgroundService
         _sniProxy = sniProxy;
         _captivePortal = captivePortal;
         _testWfpMode = testWfpMode;
+        _extensionPolicyManager = extensionPolicyManager;
     }
 
     public override Task StartAsync(CancellationToken cancellationToken)
@@ -108,7 +112,17 @@ public sealed class Worker : BackgroundService
             _logger.LogWarning("El resolutor DNS local no pudo enlazar al iniciar: se reintentará en segundo plano y no se aplica NRPT hasta que escuche.");
         }
 
-        // 7. Iniciar verificador de actualizaciones automáticas
+        // 7. Sincronizar políticas de extensiones aprobadas en el registro (best-effort)
+        try
+        {
+            _extensionPolicyManager?.SyncPolicies(_configManager.GetEnabledExtensions());
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "No se pudieron sincronizar políticas de extensiones al iniciar.");
+        }
+
+        // 8. Iniciar verificador de actualizaciones automáticas
         _updateManager.StartPeriodicChecks();
 
         // 8. Si está en modo test WFP, activar auto-rollback
@@ -134,6 +148,14 @@ public sealed class Worker : BackgroundService
         }
         // Vaciar la caché DNS del sistema para que los permisos o bloqueos nuevos surtan efecto inmediato.
         _dnsConfigurator.FlushDnsCache();
+        try
+        {
+            _extensionPolicyManager?.SyncPolicies(cfg.EnabledExtensions);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "No se pudieron sincronizar políticas de extensiones tras cambio de configuración.");
+        }
     }
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
@@ -149,7 +171,12 @@ public sealed class Worker : BackgroundService
         {
             try
             {
-                await Task.Delay(10_000, stoppingToken);
+                // Si el resolutor DNS o la regla NRPT todavía no quedaron listos (p. ej. tras actualización),
+                // reintentar cada 1,5 s en lugar de esperar los 10 s normales.
+                int delayMs = (_dnsResolver.IsListening && (_dnsConfigurator.IsNrptApplied || _testWfpMode))
+                    ? 10_000
+                    : 1_500;
+                await Task.Delay(delayMs, stoppingToken);
 
                 EnsureDnsAndNrptReady(stoppingToken);
 

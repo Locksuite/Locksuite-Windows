@@ -4,6 +4,7 @@ using System.IO;
 using System.Linq;
 using System.Threading;
 using LockSuite.Core;
+using LockSuite.Service.Browsers;
 using LockSuite.Service.Config;
 using LockSuite.Service.Dns;
 using LockSuite.Service.Feedback;
@@ -145,6 +146,7 @@ public static class Program
             .ConfigureServices((hostContext, services) =>
             {
                 services.AddSingleton<ConfigManager>();
+                services.AddSingleton<BrowserExtensionPolicyManager>();
                 services.AddSingleton<SecurityManager>();
                 services.AddSingleton<IWfpManager, WfpManager>();
                 services.AddSingleton<LearningManager>();
@@ -189,7 +191,8 @@ public static class Program
                     sp.GetRequiredService<SniProxy>(),
                     sp.GetRequiredService<DnsConfigurator>(),
                     sp.GetRequiredService<FeedbackManager>(),
-                    sp.GetRequiredService<UpdateManager>()));
+                    sp.GetRequiredService<UpdateManager>(),
+                    sp.GetRequiredService<BrowserExtensionPolicyManager>()));
                 services.AddSingleton<TrialManager>();
 
                 services.AddHostedService(sp => new Worker(
@@ -203,7 +206,8 @@ public static class Program
                     sp.GetRequiredService<TrialManager>(),
                     sp.GetRequiredService<SniProxy>(),
                     sp.GetRequiredService<LockSuite.Service.CaptivePortal.CaptivePortalManager>(),
-                    testWfpMode: testWfpMode
+                    testWfpMode: testWfpMode,
+                    extensionPolicyManager: sp.GetRequiredService<BrowserExtensionPolicyManager>()
                 ));
             });
 
@@ -458,7 +462,18 @@ public static class Program
 
     private static int UninstallService()
     {
-        return UninstallServiceCore(RunScDetailed, Thread.Sleep, KillOtherServiceProcesses, ResetWfp, AppendCliLog);
+        return UninstallServiceCore(RunScDetailed, Thread.Sleep, KillOtherServiceProcesses, ResetWfp, AppendCliLog, ClearManagedBrowserExtensions);
+    }
+
+    private static void ClearManagedBrowserExtensions()
+    {
+        try
+        {
+            using var lf = CreateCliLoggerFactory();
+            var mgr = new BrowserExtensionPolicyManager(lf.CreateLogger<BrowserExtensionPolicyManager>());
+            mgr.ClearManagedPolicies();
+        }
+        catch { /* best-effort */ }
     }
 
     internal static int UninstallServiceCore(
@@ -466,7 +481,8 @@ public static class Program
         Action<int> sleepMs,
         Action? killServiceProcess = null,
         Func<int>? resetWfp = null,
-        Action<string>? log = null)
+        Action<string>? log = null,
+        Action? clearBrowserExtensions = null)
     {
         log?.Invoke($"Desinstalando servicio '{ServiceName}'...");
         Console.WriteLine($"Desinstalando servicio '{ServiceName}'...");
@@ -477,6 +493,7 @@ public static class Program
         {
             log?.Invoke($"Servicio '{ServiceName}' no existe en SCM (1060); ejecutando limpieza de red.");
             resetWfp?.Invoke();
+            clearBrowserExtensions?.Invoke();
             return 0;
         }
         _ = runSc($"failureflag {ServiceName} 0");
@@ -496,8 +513,9 @@ public static class Program
         var delRes = runSc($"delete {ServiceName}");
         log?.Invoke($"sc delete {ServiceName} -> {delRes.ExitCode}");
 
-        // Limpieza de artefactos de red por si la parada no alcanzó a revertirlos.
+        // Limpieza de artefactos de red y políticas de extensiones por si la parada no alcanzó a revertirlos.
         resetWfp?.Invoke();
+        clearBrowserExtensions?.Invoke();
 
         // 1060 = ERROR_SERVICE_DOES_NOT_EXIST
         return (delRes.ExitCode == 0 || delRes.ExitCode == 1060) ? 0 : delRes.ExitCode;

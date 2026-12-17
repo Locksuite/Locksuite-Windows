@@ -63,6 +63,11 @@ public static class DomainBackupText
         sb.AppendLine($"AllowLocalNetwork={ToBoolLiteral(config.AllowLocalNetwork)}");
         sb.AppendLine($"SniInspectionEnabled={ToBoolLiteral(config.SniInspectionEnabled)}");
         sb.AppendLine($"LearningMode={ToBoolLiteral(config.LearningMode)}");
+        if (config.EnabledExtensions != null)
+        {
+            var extList = ExtensionsCatalog.NormalizeEnabledIds(config.EnabledExtensions);
+            sb.AppendLine($"EnabledExtensions={string.Join(",", extList)}");
+        }
         sb.AppendLine();
 
         var builtInAllow = packs.Where(p => p.BuiltIn && !p.Blocks).ToList();
@@ -198,6 +203,10 @@ public static class DomainBackupText
             cfg.AllowLocalNetwork = currentConfig.AllowLocalNetwork;
             cfg.SniInspectionEnabled = currentConfig.SniInspectionEnabled;
             cfg.LearningMode = currentConfig.LearningMode;
+            if (currentConfig.EnabledExtensions != null)
+            {
+                cfg.EnabledExtensions = ExtensionsCatalog.NormalizeEnabledIds(currentConfig.EnabledExtensions);
+            }
         }
         cfg.FailClosed = true;
 
@@ -616,6 +625,13 @@ public static class DomainBackupText
         if (eq <= 0) return false;
         string key = line[..eq].Trim();
         string val = line[(eq + 1)..].Trim();
+        if (string.Equals(key, "EnabledExtensions", StringComparison.OrdinalIgnoreCase))
+        {
+            var parts = val.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+            cfg.EnabledExtensions = ExtensionsCatalog.NormalizeEnabledIds(parts);
+            return true;
+        }
+
         if (!bool.TryParse(val, out bool b)) return false;
 
         if (string.Equals(key, "AllowLocalNetwork", StringComparison.OrdinalIgnoreCase))

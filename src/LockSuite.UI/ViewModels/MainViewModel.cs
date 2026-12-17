@@ -777,6 +777,9 @@ public sealed class MainViewModel : ViewModelBase, IDisposable
 
     public ObservableCollection<BlockedDomainEvent> RecentBlocked { get; } = new();
 
+    /// <summary>Extensiones de navegador aprobadas del catalogo de LockSuite (seccion discreta Extensiones).</summary>
+    public ObservableCollection<ExtensionItemViewModel> Extensions { get; } = new(ExtensionItemViewModel.BuildList(null));
+
     public MainViewModel()
     {
         _refreshTimer = new DispatcherTimer
@@ -1149,6 +1152,78 @@ public sealed class MainViewModel : ViewModelBase, IDisposable
 
         ApplyPackFilter();
         RebuildUserShortcuts();
+        SyncExtensionsFromConfig(config.EnabledExtensions);
+    }
+
+    private void SyncExtensionsFromConfig(IEnumerable<string>? enabledIds)
+    {
+        var enabledSet = new HashSet<string>(
+            ExtensionsCatalog.NormalizeEnabledIds(enabledIds ?? ExtensionsCatalog.DefaultEnabledIds()),
+            StringComparer.OrdinalIgnoreCase);
+
+        if (Extensions.Count == 0)
+        {
+            foreach (var item in ExtensionItemViewModel.BuildList(enabledSet))
+            {
+                Extensions.Add(item);
+            }
+            return;
+        }
+
+        foreach (var item in Extensions)
+        {
+            item.Enabled = enabledSet.Contains(item.Id);
+        }
+    }
+
+    public async Task<(bool Success, SetBrowserExtensionResultDto? Result, string? Error)> ToggleBrowserExtensionAsync(
+        ExtensionItemViewModel item)
+    {
+        if (item == null) return (false, null, "Extensión inválida.");
+        if (item.IsBusy) return (false, null, "Operación en curso.");
+
+        bool targetState = !item.Enabled;
+        item.IsBusy = true;
+        item.LastFeedback = null;
+        item.LastFeedbackIsWarning = false;
+        try
+        {
+            var (ok, result, err) = await _client.SetBrowserExtensionAsync(item.Id, targetState);
+            if (!ok)
+            {
+                item.LastFeedbackIsWarning = true;
+                item.LastFeedback = err ?? "No se pudo actualizar la política del navegador.";
+                return (false, null, item.LastFeedback);
+            }
+
+            if (result?.EnabledExtensions != null)
+            {
+                SyncExtensionsFromConfig(result.EnabledExtensions);
+            }
+            else
+            {
+                item.Enabled = targetState;
+            }
+
+            if (!string.IsNullOrWhiteSpace(result?.Warning))
+            {
+                item.LastFeedbackIsWarning = true;
+                item.LastFeedback = result!.Warning;
+            }
+            else
+            {
+                item.LastFeedbackIsWarning = false;
+                item.LastFeedback = targetState
+                    ? "Agregada correctamente. Si el navegador está abierto, cerralo y volvé a abrirlo (o recargá en chrome://policy) para verla enseguida."
+                    : "Quitada del navegador. Si el navegador está abierto, cerralo y volvé a abrirlo para completar el cambio.";
+            }
+
+            return (true, result, null);
+        }
+        finally
+        {
+            item.IsBusy = false;
+        }
     }
 
     private static string GetPackKey(string? id, string name, bool blocks)

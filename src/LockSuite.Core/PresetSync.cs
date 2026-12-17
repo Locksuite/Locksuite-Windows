@@ -117,6 +117,21 @@ public static class PresetSync
             changed = true;
         }
 
+        if (cfg.EnabledExtensions is null)
+        {
+            cfg.EnabledExtensions = ExtensionsCatalog.DefaultEnabledIds();
+            changed = true;
+        }
+        else
+        {
+            var normalizedExtensions = ExtensionsCatalog.NormalizeEnabledIds(cfg.EnabledExtensions);
+            if (!normalizedExtensions.SequenceEqual(cfg.EnabledExtensions, StringComparer.Ordinal))
+            {
+                cfg.EnabledExtensions = normalizedExtensions;
+                changed = true;
+            }
+        }
+
         return changed;
     }
 

@@ -10,6 +10,7 @@ using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
 using LockSuite.Core;
+using LockSuite.Service.Browsers;
 using LockSuite.Service.Config;
 using LockSuite.Service.Dns;
 using LockSuite.Service.Feedback;
@@ -44,6 +45,7 @@ public sealed class NamedPipeServer : IDisposable
     private readonly DnsConfigurator? _dnsConfigurator;
     private readonly FeedbackManager? _feedbackManager;
     private readonly UpdateManager? _updateManager;
+    private readonly BrowserExtensionPolicyManager? _extensionPolicyManager;
     private readonly string _pipeName;
 
     private readonly object _lifecycleLock = new();
@@ -66,7 +68,8 @@ public sealed class NamedPipeServer : IDisposable
         SniProxy? sniProxy = null,
         DnsConfigurator? dnsConfigurator = null,
         FeedbackManager? feedbackManager = null,
-        UpdateManager? updateManager = null)
+        UpdateManager? updateManager = null,
+        BrowserExtensionPolicyManager? extensionPolicyManager = null)
     {
         _logger = logger;
         _configManager = configManager;
@@ -80,6 +83,7 @@ public sealed class NamedPipeServer : IDisposable
         _dnsConfigurator = dnsConfigurator;
         _feedbackManager = feedbackManager;
         _updateManager = updateManager;
+        _extensionPolicyManager = extensionPolicyManager;
         _pipeName = pipeName ?? IpcConstants.PipeName;
     }
 
@@ -711,6 +715,9 @@ public sealed class NamedPipeServer : IDisposable
                     _configManager.SetAllowLocalNetwork(allowLocal);
                     return IpcResponse.Ok();
 
+                case "SetBrowserExtension":
+                    return HandleSetBrowserExtension(request.Payload);
+
                 case "StartCaptivePortal":
                     if (!TryStartCaptivePortal(request.Payload, out int opened, out var failure))
                     {
@@ -731,6 +738,47 @@ public sealed class NamedPipeServer : IDisposable
             _logger.LogError(ex, "Error al procesar comando IPC: {Command}", request.Command);
             return IpcResponse.Fail($"Error interno: {ex.Message}");
         }
+    }
+
+    private IpcResponse HandleSetBrowserExtension(string? payload)
+    {
+        SetBrowserExtensionDto? dto;
+        try
+        {
+            dto = JsonSerializer.Deserialize<SetBrowserExtensionDto>(payload ?? "{}");
+        }
+        catch (JsonException)
+        {
+            return IpcResponse.Fail("Formato de datos inválido para extensión.");
+        }
+
+        if (dto == null || string.IsNullOrWhiteSpace(dto.Id))
+        {
+            return IpcResponse.Fail("ID de extensión inválido.");
+        }
+
+        var def = ExtensionsCatalog.Find(dto.Id);
+        if (def == null)
+        {
+            return IpcResponse.Fail($"Extensión no permitida por el catálogo de LockSuite: '{dto.Id}'.");
+        }
+
+        if (!_configManager.SetExtensionEnabled(def.Id, dto.Enabled, out string? setErr))
+        {
+            return IpcResponse.Fail(setErr ?? "No se pudo actualizar la extensión.");
+        }
+
+        var enabledList = _configManager.GetEnabledExtensions().ToList();
+        var syncResult = _extensionPolicyManager?.SyncPolicies(enabledList);
+
+        var res = new SetBrowserExtensionResultDto
+        {
+            Id = def.Id,
+            Enabled = dto.Enabled,
+            Warning = syncResult?.Warning,
+            EnabledExtensions = enabledList
+        };
+        return IpcResponse.Ok(JsonSerializer.Serialize(res));
     }
 
     private bool TryStartCaptivePortal(string? payload, out int opened, out IpcResponse? failureResponse)

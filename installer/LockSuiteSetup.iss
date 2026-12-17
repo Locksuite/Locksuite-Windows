@@ -90,6 +90,7 @@ Root: HKLM; Subkey: "SOFTWARE\Policies\Mozilla\Firefox\DNSOverHTTPS"; ValueType:
 ; (de Rob Wu, equipo Chromium/Mozilla) en Chrome, Edge y Firefox, la cual desenvuelve los enlaces al instante
 ; permitiendo abrir directamente el destino (ej. Google Drive) sin pasar por el buscador de Google.
 Root: HKLM; Subkey: "SOFTWARE\Policies\Google\Chrome\ExtensionInstallForcelist"; ValueType: string; ValueName: "9051"; ValueData: "gdbofhhdmcladcmmfjolgndfkpobecpg;https://clients2.google.com/service/update2/crx"; Flags: uninsdeletevalue
+Root: HKLM; Subkey: "SOFTWARE\Policies\BraveSoftware\Brave\ExtensionInstallForcelist"; ValueType: string; ValueName: "9051"; ValueData: "gdbofhhdmcladcmmfjolgndfkpobecpg;https://clients2.google.com/service/update2/crx"; Flags: uninsdeletevalue
 Root: HKLM; Subkey: "SOFTWARE\Policies\Microsoft\Edge"; ValueType: dword; ValueName: "ControlDefaultStateOfAllowExtensionFromOtherStoresSettingEnabled"; ValueData: "1"; Flags: uninsdeletevalue
 Root: HKLM; Subkey: "SOFTWARE\Policies\Microsoft\Edge\ExtensionInstallForcelist"; ValueType: string; ValueName: "9051"; ValueData: "gdbofhhdmcladcmmfjolgndfkpobecpg;https://clients2.google.com/service/update2/crx"; Flags: uninsdeletevalue
 Root: HKLM; Subkey: "SOFTWARE\Policies\Mozilla\Firefox\Extensions\Install"; ValueType: string; ValueName: "9051"; ValueData: "https://addons.mozilla.org/firefox/downloads/latest/dont-track-me-google1/latest.xpi"; Flags: uninsdeletevalue
@@ -599,9 +600,24 @@ begin
     end
     else
     begin
-      exited := WaitProcessExited('LockSuite.Service.exe', 5000);
+      exited := WaitProcessExited('LockSuite.Service.exe', 8000);
       AppendInstallLog('WaitProcessExited post-stop: exited=' + IntToStr(Ord(exited)));
+      if not exited then
+      begin
+        { Aunque SCM informo STOPPED, el proceso .NET puede seguir descargando handles del EXE;
+          terminarlo evita que restartreplace deje la version vieja y pida reiniciar Windows. }
+        Exec(taskkillExe, '/F /IM LockSuite.Service.exe', '', SW_HIDE, ewWaitUntilTerminated, rc);
+        exited := WaitProcessExited('LockSuite.Service.exe', 10000);
+        AppendInstallLog('taskkill /F LockSuite.Service.exe (post-STOPPED lingering): rc=' + IntToStr(rc) + ' exited=' + IntToStr(Ord(exited)));
+
+        if FileExists(svcPath) then
+        begin
+          Exec(svcPath, '--reset-wfp', '', SW_HIDE, ewWaitUntilTerminated, rc);
+          AppendInstallLog('LockSuite.Service.exe --reset-wfp tras lingering: rc=' + IntToStr(rc));
+        end;
+      end;
     end;
+    Sleep(300);
   end;
 
   StopUiProcesses();

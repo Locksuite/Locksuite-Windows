@@ -1326,6 +1326,7 @@ public static class Presets
     public static WhitelistConfig DefaultConfig() => new()
     {
         Version = WhitelistConfig.CurrentVersion,
+        EnabledExtensions = ExtensionsCatalog.DefaultEnabledIds(),
         Packs = Catalog.Select(d => ToPack(d, d.EnabledByDefault)).ToList()
     };
 

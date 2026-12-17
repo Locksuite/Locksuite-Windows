@@ -82,6 +82,14 @@ public sealed class WhitelistConfig
     [JsonPropertyName("sniInspectionEnabled")]
     public bool SniInspectionEnabled { get; set; } = true;
 
+    /// <summary>
+    /// Extensiones de navegador aprobadas del catalogo de LockSuite habilitadas para instalacion por politica.
+    /// Null en configuraciones anteriores a v0.6.12 (PresetSync inicializa los valores por defecto una sola vez).
+    /// Lista vacia indica que el usuario desactivo todas las extensiones opcionales.
+    /// </summary>
+    [JsonPropertyName("enabledExtensions")]
+    public List<string>? EnabledExtensions { get; set; }
+
     [JsonPropertyName("packs")]
     public List<DomainPack> Packs { get; set; } = new();
 

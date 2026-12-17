@@ -483,6 +483,41 @@ public sealed class LockSuiteClient
         return (true, dto, null);
     }
 
+    /// <summary>
+    /// Habilita o quita una extensión curada del catálogo de LockSuite en las políticas
+    /// de navegador (no requiere contraseña de tutor; solo acepta IDs del catálogo aprobado).
+    /// </summary>
+    public async Task<(bool Success, SetBrowserExtensionResultDto? Result, string? Error)> SetBrowserExtensionAsync(
+        string extensionId,
+        bool enabled,
+        int timeoutMs = 5000)
+    {
+        if (string.IsNullOrWhiteSpace(extensionId))
+        {
+            return (false, null, "ID de extensión vacío.");
+        }
+
+        string payload = JsonSerializer.Serialize(new SetBrowserExtensionDto
+        {
+            Id = extensionId.Trim(),
+            Enabled = enabled
+        });
+
+        var resp = await SendCommandAsync("SetBrowserExtension", payload: payload, timeoutMs: timeoutMs);
+        if (!resp.Success)
+        {
+            return (false, null, resp.ErrorMessage ?? "No se pudo actualizar la extensión.");
+        }
+
+        SetBrowserExtensionResultDto? dto = null;
+        if (!string.IsNullOrWhiteSpace(resp.Payload))
+        {
+            try { dto = JsonSerializer.Deserialize<SetBrowserExtensionResultDto>(resp.Payload, JsonOpts); }
+            catch (JsonException) { }
+        }
+        return (true, dto, null);
+    }
+
     internal static (bool Success, string? Payload, string? Error) PrepareFeedbackPayload(FeedbackRequestDto? request)
     {
         if (request == null) return (false, null, "El reporte está vacío.");
