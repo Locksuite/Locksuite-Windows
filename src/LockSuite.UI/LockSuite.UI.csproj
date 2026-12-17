@@ -16,6 +16,7 @@
 
   <ItemGroup>
     <Resource Include="Assets\locksuite.ico" />
+    <Resource Include="Assets\Extensions\*.png" />
   </ItemGroup>
 
   <ItemGroup>

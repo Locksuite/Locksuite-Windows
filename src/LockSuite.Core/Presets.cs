@@ -106,6 +106,7 @@ public static class Presets
     public const string IdMitmachim = "mitmachim";
     public const string IdKore = "kore";
     public const string IdJdn = "jdn";
+    public const string IdEmess = "emess";
     public const string IdMercadoPago = "mercadopago";
     public const string IdArca = "arca";
     public const string IdMiArgentina = "mi-argentina";
@@ -656,6 +657,17 @@ public static class Presets
         "challenges.cloudflare.com",                       // verificacion de Cloudflare si aparece
     };
 
+    private static readonly string[] EmessDomains =
+    {
+        "=emess.co.il",                                    // raiz del portal Emess / Kol Jai (אמס)
+        "www.emess.co.il",                                 // noticias, estilos Nuxt, imagenes y adjuntos propios
+        "media.emess.co.il",                               // archivos multimedia propios (/storage/)
+        "media.kcm.fm",                                    // videos HLS (.m3u8) y audios VOD del sitio
+        "live.kcm.fm",                                     // streams en vivo (/live/)
+        "=kcm.fm",                                         // miniaturas de programas (kcm.fm/upload/pictures/...) sin abrir www.kcm.fm
+        "challenges.cloudflare.com",                       // verificacion de Cloudflare si aparece
+    };
+
     private static readonly string[] MercadoPagoDomains =
     {
         "mercadopago.com.ar",
@@ -1047,6 +1059,20 @@ public static class Presets
             Description = "Noticias haredíes JDN (jdn.co.il), con sus fotos propias.",
             Notice = "Sin redes de publicidad (advertising.jdn.co.il / Clicka) ni incrustados de redes sociales.",
             OpenUrl = "https://www.jdn.co.il/"
+        },
+        new PresetDefinition
+        {
+            Id = IdEmess,
+            Name = "Emess (אמס)",
+            Domains = EmessDomains,
+            EnabledByDefault = false,
+            EnabledOnUpgrade = false,
+            IsService = true,
+            Title = "אמס — Emess",
+            Icon = "📻",
+            Description = "Portal haredí de noticias, radio en vivo y videos Emess / Kol Jai (emess.co.il).",
+            Notice = "Sin redes de publicidad (Clicka/Adswizz), estadísticas (Clarity/Cloudflare Insights) ni incrustados de YouTube o redes sociales.",
+            OpenUrl = "https://www.emess.co.il/"
         },
         new PresetDefinition
         {

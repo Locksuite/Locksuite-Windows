@@ -778,10 +778,33 @@ public sealed class MainViewModel : ViewModelBase, IDisposable
     public ObservableCollection<BlockedDomainEvent> RecentBlocked { get; } = new();
 
     /// <summary>Extensiones de navegador aprobadas del catalogo de LockSuite (seccion discreta Extensiones).</summary>
-    public ObservableCollection<ExtensionItemViewModel> Extensions { get; } = new(ExtensionItemViewModel.BuildList(null));
+    public ObservableCollection<ExtensionItemViewModel> Extensions { get; } = new(ExtensionItemViewModel.BuildList(ExtensionsCatalog.DefaultEnabledIds()));
+
+    public ObservableCollection<ExtensionItemViewModel> FilteredExtensions { get; } = new();
+
+    private string _extensionSearchQuery = "";
+
+    public string ExtensionSearchQuery
+    {
+        get => _extensionSearchQuery;
+        set
+        {
+            string norm = value ?? "";
+            if (SetProperty(ref _extensionSearchQuery, norm))
+            {
+                OnPropertyChanged(nameof(HasExtensionSearchQuery));
+                ApplyExtensionFilter();
+            }
+        }
+    }
+
+    public bool HasExtensionSearchQuery => !string.IsNullOrWhiteSpace(_extensionSearchQuery);
+    public bool HasAnyFilteredExtensions => FilteredExtensions.Count > 0;
+    public string ExtensionsSummaryText => $"{Extensions.Count(e => e.Enabled)} de {Extensions.Count} agregadas";
 
     public MainViewModel()
     {
+        ApplyExtensionFilter();
         _refreshTimer = new DispatcherTimer
         {
             Interval = TimeSpan.FromSeconds(3)
@@ -1167,13 +1190,31 @@ public sealed class MainViewModel : ViewModelBase, IDisposable
             {
                 Extensions.Add(item);
             }
-            return;
+        }
+        else
+        {
+            foreach (var item in Extensions)
+            {
+                item.Enabled = enabledSet.Contains(item.Id);
+            }
         }
 
+        OnPropertyChanged(nameof(ExtensionsSummaryText));
+        ApplyExtensionFilter();
+    }
+
+    public void ApplyExtensionFilter()
+    {
+        string q = _extensionSearchQuery.Trim();
+        FilteredExtensions.Clear();
         foreach (var item in Extensions)
         {
-            item.Enabled = enabledSet.Contains(item.Id);
+            if (item.MatchesFilter(q))
+            {
+                FilteredExtensions.Add(item);
+            }
         }
+        OnPropertyChanged(nameof(HasAnyFilteredExtensions));
     }
 
     public async Task<(bool Success, SetBrowserExtensionResultDto? Result, string? Error)> ToggleBrowserExtensionAsync(
@@ -1203,6 +1244,7 @@ public sealed class MainViewModel : ViewModelBase, IDisposable
             else
             {
                 item.Enabled = targetState;
+                OnPropertyChanged(nameof(ExtensionsSummaryText));
             }
 
             if (!string.IsNullOrWhiteSpace(result?.Warning))

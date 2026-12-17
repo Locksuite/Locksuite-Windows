@@ -39,6 +39,7 @@ public static class ServiceVisualRegistry
     private static readonly Geometry ReceiptGeo = Freeze("M19.5,3.5L18,2l-1.5,1.5L15,2l-1.5,1.5L12,2l-1.5,1.5L9,2L7.5,3.5L6,2v14H3v3c0,1.66,1.34,3,3,3h12c1.66,0,3-1.34,3-3V2L19.5,3.5z M15,20H6c-0.55,0-1-0.45-1-1v-1h10V20z M19,19c0,0.55-0.45,1-1,1s-1-0.45-1-1v-3H8V5h11V19z M9,7h9v2H9V7z M9,11h9v2H9V11z");
     private static readonly Geometry BadgeGeo = Freeze("M20,7h-5V4c0-1.1-0.9-2-2-2h-2C9.9,2,9,2.9,9,4v3H4C2.9,7,2,7.9,2,9v11c0,1.1,0.9,2,2,2h16c1.1,0,2-0.9,2-2V9C22,7.9,21.1,7,20,7z M11,4h2v5h-2V4z M12,12c1.38,0,2.5,1.12,2.5,2.5S13.38,17,12,17s-2.5-1.12-2.5-2.5S10.62,12,12,12z M17,20H7v-0.5c0-1.66,3.33-2.5,5-2.5s5,0.84,5,2.5V20z");
     private static readonly Geometry GlobeGeo = Freeze("M12,2C6.48,2,2,6.48,2,12s4.48,10,10,10s10-4.48,10-10S17.52,2,12,2z M11,19.93c-3.95-0.49-7-3.85-7-7.93c0-0.62,0.08-1.21,0.21-1.79L9,15v1c0,1.1,0.9,2,2,2V19.93z M17.9,17.39c-0.26-0.81-1-1.39-1.9-1.39h-1v-3c0-0.55-0.45-1-1-1H8v-2h2c0.55,0,1-0.45,1-1V7h2c1.1,0,2-0.9,2-2v-0.41c2.93,1.19,5,4.06,5,7.41C20,14.08,19.2,15.97,17.9,17.39z");
+    private static readonly Geometry RadioGeo = Freeze("M3.24,6.15C2.51,6.43,2,7.17,2,8v12c0,1.1,0.89,2,2,2h16c1.11,0,2-0.9,2-2V8c0-1.11-0.89-2-2-2H8.3l8.26-3.34L15.88,1L3.24,6.15z M7,20c-1.66,0-3-1.34-3-3s1.34-3,3-3s3,1.34,3,3S8.66,20,7,20z M20,12h-2v-2h-2v2H4V8h16V12z");
     private static readonly Geometry ShieldGeo = Freeze("M12,1L3,5v6c0,5.55,3.84,10.74,9,12c5.16-1.26,9-6.45,9-12V5L12,1z");
     private static readonly Geometry BlockGeo = Freeze("M12,2C6.48,2,2,6.48,2,12s4.48,10,10,10s10-4.48,10-10S17.52,2,12,2z M4,12c0-4.42,3.58-8,8-8c1.85,0,3.55,0.63,4.9,1.69L5.69,16.9C4.63,15.55,4,13.85,4,12z M12,20c-1.85,0-3.55-0.63-4.9-1.69L18.31,7.1C19.37,8.45,20,10.15,20,12C20,16.42,16.42,20,12,20z");
 
@@ -67,6 +68,7 @@ public static class ServiceVisualRegistry
         [Presets.IdMitmachim] = new("#EDE7F6", "#5E35B1", ForumGeo),
         [Presets.IdKore] = new("#E0F7FA", "#00838F", NewsGeo),
         [Presets.IdJdn] = new("#FCE8E6", "#C5221F", NewsGeo),
+        [Presets.IdEmess] = new("#E8F0FE", "#0B57D0", RadioGeo),
         [Presets.IdMercadoPago] = new("#E3F2FD", "#0288D1", PaymentGeo),
         [Presets.IdArca] = new("#E8EAF6", "#3949AB", ReceiptGeo),
         [Presets.IdMiArgentina] = new("#E1F5FE", "#0277BD", BadgeGeo),

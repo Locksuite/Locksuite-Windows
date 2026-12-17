@@ -753,42 +753,146 @@
                 </ScrollViewer>
 
                 <!-- ================================================================ -->
-                <!-- 2b. VISTA USUARIO: EXTENSIONES DE NAVEGADOR (DISCRETA / 1 VEZ)   -->
+                <!-- 2b. VISTA USUARIO: EXTENSIONES DE NAVEGADOR (DISCRETA / CON ICONOS) -->
                 <!-- ================================================================ -->
                 <ScrollViewer x:Name="ViewExtensiones" Visibility="Collapsed" VerticalScrollBarVisibility="Auto">
-                    <StackPanel MaxWidth="820" HorizontalAlignment="Left">
-                        <TextBlock Text="Extensiones del navegador" FontSize="22" FontWeight="SemiBold" Foreground="#1F1F1F" Margin="0,4,0,4"/>
-                        <TextBlock Text="Complementos opcionales verificados que se configuran una sola vez sin abrir Chrome Web Store ni permitir sitios adicionales."
-                                   FontSize="13" Foreground="#444746" TextWrapping="Wrap" Margin="0,0,0,16"/>
+                    <StackPanel>
+                        <!-- Header + Search bar matching "Aplicaciones" -->
+                        <Grid Margin="0,8,0,18">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*"/>
+                                <ColumnDefinition Width="Auto"/>
+                            </Grid.ColumnDefinitions>
 
-                        <Border Background="#E8F0FE" CornerRadius="16" Padding="16" Margin="0,0,0,16" BorderBrush="#A8C7FA" BorderThickness="1">
-                            <StackPanel>
-                                <TextBlock Text="Instalación segura y sin permisos extra" FontSize="14" FontWeight="SemiBold" Foreground="#041E49"/>
-                                <TextBlock Margin="0,4,0,0" FontSize="12.5" Foreground="#041E49" TextWrapping="Wrap"
-                                           Text="LockSuite instala únicamente las extensiones que elijas mediante la política oficial del navegador (la tienda de Chrome sigue bloqueada). Si el navegador está abierto cuando agregás o quitás una, cerralo y volvé a abrirlo (o recargá chrome://policy) para que se aplique al instante."/>
+                            <StackPanel Grid.Column="0" VerticalAlignment="Center" Margin="0,0,16,0">
+                                <WrapPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                    <TextBlock Text="Extensiones del navegador" FontSize="24" FontWeight="SemiBold" Foreground="#1F1F1F" VerticalAlignment="Center" Margin="0,0,10,0"/>
+                                    <Border Background="#F0F4F9" BorderBrush="#DDE3EA" BorderThickness="1" CornerRadius="10" Padding="10,3" VerticalAlignment="Center">
+                                        <TextBlock Text="{Binding ExtensionsSummaryText}" FontSize="11.5" FontWeight="SemiBold" Foreground="#444746"/>
+                                    </Border>
+                                </WrapPanel>
+                                <TextBlock Text="Complementos kosher verificados: se agregan una sola vez sin abrir la tienda web ni sitios extra."
+                                           FontSize="13.5" Foreground="#5F6368" TextWrapping="Wrap" Margin="0,4,0,0"/>
                             </StackPanel>
+
+                            <Border Grid.Column="1" Background="#EFF3F8" BorderBrush="#DDE3EA" BorderThickness="1"
+                                    CornerRadius="22" Width="260" Height="40" Padding="14,0,8,0" VerticalAlignment="Center"
+                                    ToolTip="Buscar extensión (Ctrl+F)">
+                                <Grid>
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="Auto"/>
+                                        <ColumnDefinition Width="*"/>
+                                        <ColumnDefinition Width="Auto"/>
+                                    </Grid.ColumnDefinitions>
+                                    <Viewbox Grid.Column="0" Width="16" Height="16" Margin="0,0,8,0" VerticalAlignment="Center">
+                                        <Path Fill="#5F6368"
+                                              Data="M15.5,14h-0.79l-0.28-0.27C15.41,12.59,16,11.11,16,9.5C16,5.91,13.09,3,9.5,3S3,5.91,3,9.5S5.91,16,9.5,16c1.61,0,3.09-0.59,4.23-1.57l0.27,0.28v0.79l5,4.99L20.49,19L15.5,14z M9.5,14C7.01,14,5,11.99,5,9.5S7.01,5,9.5,5S14,7.01,14,9.5S11.99,14,9.5,14z"/>
+                                    </Viewbox>
+                                    <TextBox x:Name="TxtExtensionSearch" Grid.Column="1"
+                                             Text="{Binding ExtensionSearchQuery, UpdateSourceTrigger=PropertyChanged}"
+                                             BorderThickness="0" Background="Transparent" FontSize="13.5" Foreground="#1F1F1F"
+                                             VerticalContentAlignment="Center"/>
+                                    <TextBlock Grid.Column="1" Text="Buscar extensión..." FontSize="13.5" Foreground="#747775"
+                                               VerticalAlignment="Center" IsHitTestVisible="False">
+                                        <TextBlock.Style>
+                                            <Style TargetType="TextBlock">
+                                                <Setter Property="Visibility" Value="Collapsed"/>
+                                                <Style.Triggers>
+                                                    <DataTrigger Binding="{Binding Text, ElementName=TxtExtensionSearch}" Value="">
+                                                        <Setter Property="Visibility" Value="Visible"/>
+                                                    </DataTrigger>
+                                                </Style.Triggers>
+                                            </Style>
+                                        </TextBlock.Style>
+                                    </TextBlock>
+                                    <Button Grid.Column="2" Content="✕" Width="26" Height="26"
+                                            Background="Transparent" BorderThickness="0" Foreground="#5F6368" FontSize="12"
+                                            Cursor="Hand" ToolTip="Limpiar búsqueda" VerticalAlignment="Center"
+                                            Visibility="{Binding HasExtensionSearchQuery, Converter={StaticResource BoolToVis}}"
+                                            Click="BtnClearExtensionSearch_Click"/>
+                                </Grid>
+                            </Border>
+                        </Grid>
+
+                        <!-- Info Tip Banner matching ViewInicio -->
+                        <Border Background="#E8F0FE" CornerRadius="12" Padding="14,10" Margin="0,0,0,18">
+                            <Grid>
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="Auto"/>
+                                    <ColumnDefinition Width="*"/>
+                                </Grid.ColumnDefinitions>
+                                <Viewbox Grid.Column="0" Width="18" Height="18" Margin="0,1,10,0" VerticalAlignment="Top">
+                                    <Path Fill="#0B57D0"
+                                          Data="M12,2C6.48,2,2,6.48,2,12s4.48,10,10,10s10-4.48,10-10S17.52,2,12,2z M13,17h-2v-6h2V17z M13,9h-2V7h2V9z"/>
+                                </Viewbox>
+                                <TextBlock Grid.Column="1" FontSize="12.5" Foreground="#041E49" TextWrapping="Wrap" VerticalAlignment="Center"
+                                           Text="Se instalan por política del navegador sin habilitar Chrome Web Store. Si el navegador está abierto al agregar o quitar una, cerralo y volvé a abrirlo (o recargá chrome://policy)."/>
+                            </Grid>
                         </Border>
 
-                        <ItemsControl ItemsSource="{Binding Extensions}">
+                        <!-- Icon Card Grid matching "Aplicaciones" -->
+                        <ItemsControl ItemsSource="{Binding FilteredExtensions}" Margin="0,0,-12,0">
+                            <ItemsControl.ItemsPanel>
+                                <ItemsPanelTemplate>
+                                    <WrapPanel Orientation="Horizontal"/>
+                                </ItemsPanelTemplate>
+                            </ItemsControl.ItemsPanel>
                             <ItemsControl.ItemTemplate>
                                 <DataTemplate>
-                                    <Border Background="White" CornerRadius="16" Padding="18" Margin="0,0,0,12" BorderBrush="#DDE3EA" BorderThickness="1">
-                                        <StackPanel>
-                                            <Grid>
+                                    <Border Width="378" MinHeight="240" Margin="0,0,12,12" Padding="18" CornerRadius="16"
+                                            BorderBrush="#DDE3EA" BorderThickness="1">
+                                        <Border.Style>
+                                            <Style TargetType="Border">
+                                                <Setter Property="Background" Value="White"/>
+                                                <Style.Triggers>
+                                                    <DataTrigger Binding="{Binding Enabled}" Value="True">
+                                                        <Setter Property="BorderBrush" Value="#A8DAB5"/>
+                                                    </DataTrigger>
+                                                </Style.Triggers>
+                                            </Style>
+                                        </Border.Style>
+
+                                        <Grid>
+                                            <Grid.RowDefinitions>
+                                                <RowDefinition Height="Auto"/>
+                                                <RowDefinition Height="*"/>
+                                                <RowDefinition Height="Auto"/>
+                                            </Grid.RowDefinitions>
+
+                                            <!-- Header: Extension Icon + Name + Tag & Status Pills -->
+                                            <Grid Grid.Row="0">
                                                 <Grid.ColumnDefinitions>
-                                                    <ColumnDefinition Width="*"/>
                                                     <ColumnDefinition Width="Auto"/>
+                                                    <ColumnDefinition Width="*"/>
                                                 </Grid.ColumnDefinitions>
 
-                                                <StackPanel Grid.Column="0" Margin="0,0,14,0">
-                                                    <WrapPanel Orientation="Horizontal">
-                                                        <TextBlock Text="{Binding Name}" FontSize="15" FontWeight="SemiBold" Foreground="#1F1F1F" VerticalAlignment="Center" Margin="0,0,8,4"/>
+                                                <Border Grid.Column="0" Width="46" Height="46" CornerRadius="12"
+                                                        Background="{Binding IconBackgroundHex}"
+                                                        BorderBrush="#E6ECF2" BorderThickness="1"
+                                                        VerticalAlignment="Top" Margin="0,0,12,0">
+                                                    <Grid>
+                                                        <Image Width="30" Height="30"
+                                                               RenderOptions.BitmapScalingMode="HighQuality"
+                                                               Stretch="Uniform"
+                                                               Source="{Binding IconUri, TargetNullValue={x:Null}, FallbackValue={x:Null}}"
+                                                               Visibility="{Binding HasIconImage, Converter={StaticResource BoolToVis}}"/>
+                                                        <Viewbox Width="24" Height="24"
+                                                                 Visibility="{Binding HasIconImage, Converter={StaticResource InverseBoolToVis}}">
+                                                            <Path Fill="{Binding IconForegroundHex}" Data="{Binding FallbackIconGeometry}"/>
+                                                        </Viewbox>
+                                                    </Grid>
+                                                </Border>
 
-                                                        <Border Background="#F0F4F9" CornerRadius="8" Padding="8,2" VerticalAlignment="Center" Margin="0,0,6,4">
-                                                            <TextBlock Text="{Binding ShortTag}" FontSize="11" FontWeight="SemiBold" Foreground="#444746"/>
+                                                <StackPanel Grid.Column="1" VerticalAlignment="Top">
+                                                    <TextBlock Text="{Binding Name}" FontSize="15" FontWeight="SemiBold"
+                                                               Foreground="#1F1F1F" TextWrapping="Wrap"/>
+
+                                                    <WrapPanel Orientation="Horizontal" Margin="0,5,0,0">
+                                                        <Border Background="#F0F4F9" CornerRadius="8" Padding="8,2" Margin="0,0,6,2">
+                                                            <TextBlock Text="{Binding ShortTag}" FontSize="10.5" FontWeight="SemiBold" Foreground="#444746"/>
                                                         </Border>
 
-                                                        <Border CornerRadius="8" Padding="8,2" VerticalAlignment="Center" Margin="0,0,0,4">
+                                                        <Border CornerRadius="8" Padding="8,2" Margin="0,0,0,2">
                                                             <Border.Style>
                                                                 <Style TargetType="Border">
                                                                     <Setter Property="Background" Value="#F0F4F9"/>
@@ -799,7 +903,7 @@
                                                                     </Style.Triggers>
                                                                 </Style>
                                                             </Border.Style>
-                                                            <TextBlock Text="{Binding StatusLabel}" FontSize="11" FontWeight="SemiBold">
+                                                            <TextBlock Text="{Binding StatusLabel}" FontSize="10.5" FontWeight="SemiBold">
                                                                 <TextBlock.Style>
                                                                     <Style TargetType="TextBlock">
                                                                         <Setter Property="Foreground" Value="#5F6368"/>
@@ -813,84 +917,97 @@
                                                             </TextBlock>
                                                         </Border>
                                                     </WrapPanel>
-
-                                                    <TextBlock Text="{Binding StoreName, StringFormat='Extensión: {0}'}" FontSize="11.5" Foreground="#5F6368" Margin="0,1,0,0"/>
                                                 </StackPanel>
+                                            </Grid>
 
-                                                <Button Grid.Column="1" VerticalAlignment="Top"
-                                                        Content="{Binding ActionButtonText}"
-                                                        IsEnabled="{Binding CanToggle}"
-                                                        Tag="{Binding}"
-                                                        Click="BtnToggleExtension_Click">
-                                                    <Button.Style>
-                                                        <Style TargetType="Button" BasedOn="{StaticResource M3FilledButtonStyle}">
+                                            <!-- Body: Summary + Audit Note + Browsers + Special Instructions + Feedback -->
+                                            <StackPanel Grid.Row="1" Margin="0,12,0,12">
+                                                <TextBlock FontSize="12.5" Foreground="#1F1F1F" TextWrapping="Wrap"
+                                                           Text="{Binding Summary}"/>
+
+                                                <TextBlock Margin="0,6,0,0" FontSize="11.5" Foreground="#5F6368" TextWrapping="Wrap"
+                                                           Text="{Binding KosherNote}"/>
+
+                                                <TextBlock Margin="0,5,0,0" FontSize="11" Foreground="#5F6368" TextWrapping="Wrap"
+                                                           Text="{Binding SupportedBrowsersSummary, StringFormat='Navegadores: {0}'}"/>
+
+                                                <!-- Nota obligatoria (ej. Tampermonkey: Permitir secuencias de comandos de usuario) -->
+                                                <Border Background="#FEF7E0" CornerRadius="10" Padding="10" Margin="0,10,0,0"
+                                                        BorderBrush="#F9AB00" BorderThickness="1"
+                                                        Visibility="{Binding HasSetupInstructions, Converter={StaticResource BoolToVis}}">
+                                                    <StackPanel>
+                                                        <TextBlock Text="{Binding SetupInstructions}" FontSize="11.5" FontWeight="SemiBold" Foreground="#7A4100" TextWrapping="Wrap"/>
+                                                        <WrapPanel Margin="0,6,0,0" Visibility="{Binding HasChromeDetailsUrl, Converter={StaticResource BoolToVis}}">
+                                                            <Button Content="Copiar chrome://extensions"
+                                                                    Style="{StaticResource M3OutlinedButtonStyle}"
+                                                                    Padding="10,4" FontSize="11"
+                                                                    Tag="{Binding}"
+                                                                    Click="BtnCopyExtensionDetailsUrl_Click"/>
+                                                        </WrapPanel>
+                                                    </StackPanel>
+                                                </Border>
+
+                                                <!-- Resultado tras agregar / quitar -->
+                                                <Border CornerRadius="10" Padding="10,7" Margin="0,10,0,0"
+                                                        Visibility="{Binding HasFeedback, Converter={StaticResource BoolToVis}}">
+                                                    <Border.Style>
+                                                        <Style TargetType="Border">
+                                                            <Setter Property="Background" Value="#E6F4EA"/>
                                                             <Style.Triggers>
-                                                                <DataTrigger Binding="{Binding Enabled}" Value="True">
-                                                                    <Setter Property="Background" Value="#E9EEF6"/>
-                                                                    <Setter Property="Foreground" Value="#1F1F1F"/>
+                                                                <DataTrigger Binding="{Binding LastFeedbackIsWarning}" Value="True">
+                                                                    <Setter Property="Background" Value="#FEF7E0"/>
                                                                 </DataTrigger>
                                                             </Style.Triggers>
                                                         </Style>
-                                                    </Button.Style>
-                                                </Button>
-                                            </Grid>
+                                                    </Border.Style>
+                                                    <TextBlock Text="{Binding LastFeedback}" FontSize="11.5" TextWrapping="Wrap">
+                                                        <TextBlock.Style>
+                                                            <Style TargetType="TextBlock">
+                                                                <Setter Property="Foreground" Value="#137333"/>
+                                                                <Style.Triggers>
+                                                                    <DataTrigger Binding="{Binding LastFeedbackIsWarning}" Value="True">
+                                                                        <Setter Property="Foreground" Value="#B06000"/>
+                                                                    </DataTrigger>
+                                                                </Style.Triggers>
+                                                            </Style>
+                                                        </TextBlock.Style>
+                                                    </TextBlock>
+                                                </Border>
+                                            </StackPanel>
 
-                                            <TextBlock Margin="0,8,0,0" FontSize="13" Foreground="#1F1F1F" TextWrapping="Wrap"
-                                                       Text="{Binding Summary}"/>
-
-                                            <TextBlock Margin="0,6,0,0" FontSize="12" Foreground="#444746" TextWrapping="Wrap"
-                                                       Text="{Binding KosherNote}"/>
-
-                                            <TextBlock Margin="0,5,0,0" FontSize="11.5" Foreground="#5F6368" TextWrapping="Wrap"
-                                                       Text="{Binding SupportedBrowsersSummary, StringFormat='Navegadores compatibles: {0}'}"/>
-
-                                            <!-- Nota obligatoria (ej. Tampermonkey: Permitir secuencias de comandos de usuario) -->
-                                            <Border Background="#FEF7E0" CornerRadius="10" Padding="12" Margin="0,10,0,0"
-                                                    BorderBrush="#F9AB00" BorderThickness="1"
-                                                    Visibility="{Binding HasSetupInstructions, Converter={StaticResource BoolToVis}}">
-                                                <StackPanel>
-                                                    <TextBlock Text="{Binding SetupInstructions}" FontSize="12" FontWeight="SemiBold" Foreground="#7A4100" TextWrapping="Wrap"/>
-                                                    <WrapPanel Margin="0,8,0,0" Visibility="{Binding HasChromeDetailsUrl, Converter={StaticResource BoolToVis}}">
-                                                        <Button Content="Copiar chrome://extensions (detalles)"
-                                                                Style="{StaticResource M3OutlinedButtonStyle}"
-                                                                Padding="10,4" FontSize="11.5"
-                                                                Tag="{Binding}"
-                                                                Click="BtnCopyExtensionDetailsUrl_Click"/>
-                                                    </WrapPanel>
-                                                </StackPanel>
-                                            </Border>
-
-                                            <!-- Resultado tras agregar / quitar -->
-                                            <Border CornerRadius="10" Padding="10,8" Margin="0,10,0,0"
-                                                    Visibility="{Binding HasFeedback, Converter={StaticResource BoolToVis}}">
-                                                <Border.Style>
-                                                    <Style TargetType="Border">
-                                                        <Setter Property="Background" Value="#E6F4EA"/>
+                                            <!-- Footer: Action Button anchored neatly at card bottom -->
+                                            <Button Grid.Row="2" HorizontalAlignment="Stretch"
+                                                    Content="{Binding ActionButtonText}"
+                                                    IsEnabled="{Binding CanToggle}"
+                                                    Tag="{Binding}"
+                                                    Click="BtnToggleExtension_Click">
+                                                <Button.Style>
+                                                    <Style TargetType="Button" BasedOn="{StaticResource M3FilledButtonStyle}">
                                                         <Style.Triggers>
-                                                            <DataTrigger Binding="{Binding LastFeedbackIsWarning}" Value="True">
-                                                                <Setter Property="Background" Value="#FEF7E0"/>
+                                                            <DataTrigger Binding="{Binding Enabled}" Value="True">
+                                                                <Setter Property="Background" Value="#E9EEF6"/>
+                                                                <Setter Property="Foreground" Value="#1F1F1F"/>
                                                             </DataTrigger>
                                                         </Style.Triggers>
                                                     </Style>
-                                                </Border.Style>
-                                                <TextBlock Text="{Binding LastFeedback}" FontSize="12" TextWrapping="Wrap">
-                                                    <TextBlock.Style>
-                                                        <Style TargetType="TextBlock">
-                                                            <Setter Property="Foreground" Value="#137333"/>
-                                                            <Style.Triggers>
-                                                                <DataTrigger Binding="{Binding LastFeedbackIsWarning}" Value="True">
-                                                                    <Setter Property="Foreground" Value="#B06000"/>
-                                                                </DataTrigger>
-                                                            </Style.Triggers>
-                                                        </Style>
-                                                    </TextBlock.Style>
-                                                </TextBlock>
-                                            </Border>
-                                        </StackPanel>
+                                                </Button.Style>
+                                            </Button>
+                                        </Grid>
                                     </Border>
                                 </DataTemplate>
                             </ItemsControl.ItemTemplate>
                         </ItemsControl>
+
+                        <!-- Empty Search State -->
+                        <Border Background="White" CornerRadius="16" Padding="24" Margin="0,8,0,0"
+                                BorderBrush="#DDE3EA" BorderThickness="1"
+                                Visibility="{Binding HasAnyFilteredExtensions, Converter={StaticResource InverseBoolToVis}}">
+                            <StackPanel HorizontalAlignment="Center">
+                                <TextBlock Text="No se encontraron extensiones con ese filtro" FontSize="15" FontWeight="SemiBold" Foreground="#1F1F1F" HorizontalAlignment="Center"/>
+                                <Button Content="Limpiar búsqueda" Style="{StaticResource M3TonalButtonStyle}" Margin="0,12,0,0"
+                                        HorizontalAlignment="Center" Click="BtnClearExtensionSearch_Click"/>
+                            </StackPanel>
+                        </Border>
                     </StackPanel>
                 </ScrollViewer>
 

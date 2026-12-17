@@ -47,7 +47,7 @@ public class PresetsTests
             Presets.IdGoogleMeet, Presets.IdGoogleTranslate, Presets.IdZoom,
             Presets.IdSefaria, Presets.IdHebrewBooks, Presets.IdAlHaTorah, Presets.IdKolHalashon,
             Presets.IdOtzar, Presets.IdHebcal, Presets.IdMyZmanim,
-            Presets.IdProg, Presets.IdMitmachim, Presets.IdKore, Presets.IdJdn,
+            Presets.IdProg, Presets.IdMitmachim, Presets.IdKore, Presets.IdJdn, Presets.IdEmess,
             Presets.IdMercadoPago, Presets.IdArca, Presets.IdMiArgentina
         }, services);
 
@@ -67,6 +67,8 @@ public class PresetsTests
         Assert.False(cfg.IsAllowed("translate.google.com"));
         Assert.False(cfg.IsAllowed("www.kore.co.il"));
         Assert.False(cfg.IsAllowed("www.jdn.co.il"));
+        Assert.False(cfg.IsAllowed("www.emess.co.il"));
+        Assert.False(cfg.IsAllowed("media.kcm.fm"));
         Assert.False(cfg.IsAllowed("app.zoom.us"));
         Assert.False(cfg.IsAllowed("www.sefaria.org"));
         Assert.False(cfg.IsAllowed("hebrewbooks.org"));
@@ -84,7 +86,7 @@ public class PresetsTests
             Presets.IdGoogleMeet, Presets.IdGoogleTranslate, Presets.IdZoom,
             Presets.IdSefaria, Presets.IdHebrewBooks, Presets.IdAlHaTorah, Presets.IdKolHalashon,
             Presets.IdOtzar, Presets.IdHebcal, Presets.IdMyZmanim,
-            Presets.IdKore, Presets.IdJdn, Presets.IdArca, Presets.IdMiArgentina
+            Presets.IdKore, Presets.IdJdn, Presets.IdEmess, Presets.IdArca, Presets.IdMiArgentina
         };
         foreach (var id in optionalIds)
             Assert.False(cfg.Packs.Single(p => p.Id == id).Enabled, id);
@@ -138,6 +140,8 @@ public class PresetsTests
         "chat.sefaria.org", "advertising.jdn.co.il", "web.whatsapp.com",
         "ads.kore.co.il", "ext.kore.co.il", "lp.kore.co.il",
         "ultra.clicka1.co.il", "clicka1.co.il", "radar.wizzo.media", "api.reader.wizzo.co.il", "ramzi.co.il",
+        "static.cloudflareinsights.com", "www.clarity.ms", "www.kcm.fm", "test.emess.co.il",
+        "adio.deliveryengine.adswizz.com", "t.me", "api.whatsapp.com", "vk.com",
         // GIFs, redes, publicidad
         "media.tenor.com", "tenor.googleapis.com", "facebook.com", "connect.facebook.net",
         "www.googletagmanager.com", "www.google-analytics.com", "stats.g.doubleclick.net",
@@ -396,6 +400,29 @@ public class PresetsTests
         Assert.False(cfg.IsAllowed("ext.kore.co.il"));
         Assert.False(cfg.IsAllowed("ultra.clicka1.co.il"));
         Assert.False(cfg.IsAllowed("radar.wizzo.media"));
+    }
+
+    [Theory]
+    [InlineData("emess.co.il")]
+    [InlineData("www.emess.co.il")]
+    [InlineData("media.emess.co.il")]
+    [InlineData("media.kcm.fm")]
+    [InlineData("live.kcm.fm")]
+    [InlineData("kcm.fm")]
+    [InlineData("challenges.cloudflare.com")]
+    public void Emess_AllowsNewsMediaAndLiveStreams_AndBlocksAdsAndTrackers(string host)
+    {
+        var cfg = ConfigWith(Presets.IdEmess);
+        Assert.True(cfg.IsAllowed(host), host);
+        Assert.False(cfg.IsAllowed("www.kcm.fm"));
+        Assert.False(cfg.IsAllowed("test.emess.co.il"));
+        Assert.False(cfg.IsAllowed("ultra.clicka1.co.il"));
+        Assert.False(cfg.IsAllowed("clicka1.co.il"));
+        Assert.False(cfg.IsAllowed("static.cloudflareinsights.com"));
+        Assert.False(cfg.IsAllowed("www.clarity.ms"));
+        Assert.False(cfg.IsAllowed("www.youtube.com"));
+        Assert.False(cfg.IsAllowed("www.facebook.com"));
+        Assert.False(cfg.IsAllowed("adio.deliveryengine.adswizz.com"));
     }
 
     [Theory]

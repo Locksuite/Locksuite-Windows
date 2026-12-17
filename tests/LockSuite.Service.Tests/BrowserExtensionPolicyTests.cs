@@ -70,27 +70,39 @@ public class BrowserExtensionPolicyTests : IDisposable
         var res = mgr.SyncPolicies(new[]
         {
             ExtensionsCatalog.IdBypassGoogleRedirect,
-            ExtensionsCatalog.IdTampermonkey
+            ExtensionsCatalog.IdTampermonkey,
+            ExtensionsCatalog.IdDarkReader,
+            ExtensionsCatalog.IdUBlockOriginLite
         });
 
         Assert.True(res.Success);
 
-        // Chrome y Brave: ranuras 9052 y 9054 presentes, 9053 eliminada, 9051 intacta
+        // Chrome y Brave: ranuras 9052, 9054, 9060 y 9061 presentes, 9053 eliminada, 9051 intacta
         Assert.Equal("cebdpiiapajkceonikbjoikdchpnbdid;https://clients2.google.com/service/update2/crx",
             store.GetStringValue(BrowserExtensionPolicyManager.ChromeForceListSubKey, "9052"));
         Assert.Equal("dhdgffkkebhmkfjojejmpbldmpobfkfo;https://clients2.google.com/service/update2/crx",
             store.GetStringValue(BrowserExtensionPolicyManager.BraveForceListSubKey, "9054"));
+        Assert.Equal("eimadpbcbfnmbkopoojfekhnkhdbieeh;https://clients2.google.com/service/update2/crx",
+            store.GetStringValue(BrowserExtensionPolicyManager.ChromeForceListSubKey, "9060"));
+        Assert.Equal("ddkjiahejlhfcafbddmgiahcphecmpfh;https://clients2.google.com/service/update2/crx",
+            store.GetStringValue(BrowserExtensionPolicyManager.BraveForceListSubKey, "9061"));
         Assert.Null(store.GetStringValue(BrowserExtensionPolicyManager.ChromeForceListSubKey, "9053"));
         Assert.NotNull(store.GetStringValue(BrowserExtensionPolicyManager.ChromeForceListSubKey, "9051"));
 
-        // Edge: Tampermonkey usa su ID nativo de Edge Add-ons
+        // Edge: Tampermonkey, Dark Reader y uBlock Origin Lite usan su ID nativo de Edge Add-ons
         Assert.Equal("iikmkjmpaadaobahmlepeloendndfphd;https://edge.microsoft.com/extensionwebstorebase/v1/crx",
             store.GetStringValue(BrowserExtensionPolicyManager.EdgeForceListSubKey, "9054"));
+        Assert.Equal("ifoakfbpdcdoeenechcleahebpibofpc;https://edge.microsoft.com/extensionwebstorebase/v1/crx",
+            store.GetStringValue(BrowserExtensionPolicyManager.EdgeForceListSubKey, "9060"));
+        Assert.Equal("cimighlppcgcoapaliogpjjdehbnofhn;https://edge.microsoft.com/extensionwebstorebase/v1/crx",
+            store.GetStringValue(BrowserExtensionPolicyManager.EdgeForceListSubKey, "9061"));
         Assert.Equal(1, store.Dwords[(BrowserExtensionPolicyManager.EdgePolicySubKey, BrowserExtensionPolicyManager.EdgeAllowOtherStoresValue)]);
 
-        // Firefox: Tampermonkey y Bypass Google Redirect en Install, nunca en Uninstall
+        // Firefox: Tampermonkey, Dark Reader, uBlock Lite y Bypass Google Redirect en Install, nunca en Uninstall
         Assert.Contains("bypass-google-redirect-notice", store.GetStringValue(BrowserExtensionPolicyManager.FirefoxInstallSubKey, "9052"));
         Assert.Contains("tampermonkey", store.GetStringValue(BrowserExtensionPolicyManager.FirefoxInstallSubKey, "9054"));
+        Assert.Contains("darkreader", store.GetStringValue(BrowserExtensionPolicyManager.FirefoxInstallSubKey, "9060"));
+        Assert.Contains("ublock-origin-lite", store.GetStringValue(BrowserExtensionPolicyManager.FirefoxInstallSubKey, "9061"));
         Assert.Null(store.GetStringValue(BrowserExtensionPolicyManager.FirefoxUninstallSubKey, "9054"));
 
         // Deshabilitar Tampermonkey lo mueve a Firefox\Extensions\Uninstall porque estaba gestionado por LockSuite

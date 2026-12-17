@@ -112,6 +112,13 @@ public partial class MainWindow : Window
                 e.Handled = true;
                 return;
             }
+            if (ViewExtensiones.IsVisible && TxtExtensionSearch.IsVisible)
+            {
+                TxtExtensionSearch.Focus();
+                TxtExtensionSearch.SelectAll();
+                e.Handled = true;
+                return;
+            }
             if (ViewAdmin.IsVisible && AdminViewLista.IsVisible && TxtPackSearch.IsVisible)
             {
                 TxtPackSearch.Focus();
@@ -426,6 +433,11 @@ public partial class MainWindow : Window
     private void BtnClearUserSearch_Click(object sender, RoutedEventArgs e)
     {
         ViewModel.UserSearchQuery = string.Empty;
+    }
+
+    private void BtnClearExtensionSearch_Click(object sender, RoutedEventArgs e)
+    {
+        ViewModel.ExtensionSearchQuery = string.Empty;
     }
 
     private void BtnClearPackSearch_Click(object sender, RoutedEventArgs e)

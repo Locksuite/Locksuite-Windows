@@ -12,9 +12,9 @@ public class ExtensionsCatalogTests
     private static readonly Regex ChromeIdRegex = new("^[a-p]{32}$", RegexOptions.Compiled);
 
     [Fact]
-    public void Catalog_ContainsAllFiveApprovedExtensions_WithValidIdsAndUniqueSlots()
+    public void Catalog_ContainsAllElevenApprovedExtensions_WithValidIdsUniqueSlotsAndIcons()
     {
-        Assert.Equal(5, ExtensionsCatalog.Catalog.Count);
+        Assert.Equal(11, ExtensionsCatalog.Catalog.Count);
 
         var ids = ExtensionsCatalog.Catalog.Select(e => e.Id).ToList();
         Assert.Equal(ids.Count, ids.Distinct(StringComparer.OrdinalIgnoreCase).Count());
@@ -33,10 +33,72 @@ public class ExtensionsCatalogTests
         }
 
         Assert.Equal("cebdpiiapajkceonikbjoikdchpnbdid", ExtensionsCatalog.Find(ExtensionsCatalog.IdBypassGoogleRedirect)!.ChromeExtensionId);
+        Assert.Equal("ghbmnnjooekpmoecnnnilnnbdlolhkhi", ExtensionsCatalog.Find(ExtensionsCatalog.IdGoogleDocsOffline)!.ChromeExtensionId);
+        Assert.Equal("aapbdbdomjkkjkaonfhkkikfgjllcleb", ExtensionsCatalog.Find(ExtensionsCatalog.IdGoogleTranslate)!.ChromeExtensionId);
         Assert.Equal("ahgchfildmecmnfbggkpkddmpcknmabb", ExtensionsCatalog.Find(ExtensionsCatalog.IdGoogleChatVideoFixer)!.ChromeExtensionId);
-        Assert.Equal("dhdgffkkebhmkfjojejmpbldmpobfkfo", ExtensionsCatalog.Find(ExtensionsCatalog.IdTampermonkey)!.ChromeExtensionId);
         Assert.Equal("ofaeedebgnaobendiaoeokkbedgpnibc", ExtensionsCatalog.Find(ExtensionsCatalog.IdGoogleChatAudioSpeed)!.ChromeExtensionId);
         Assert.Equal("neopkjnhhhekdnncampfkeckjjljechi", ExtensionsCatalog.Find(ExtensionsCatalog.IdGoogleChatAudioDownloader)!.ChromeExtensionId);
+        Assert.Equal("hdnmjglleigmhhmfmhhggjhnidbbfood", ExtensionsCatalog.Find(ExtensionsCatalog.IdProgPlayer)!.ChromeExtensionId);
+        Assert.Equal("eimadpbcbfnmbkopoojfekhnkhdbieeh", ExtensionsCatalog.Find(ExtensionsCatalog.IdDarkReader)!.ChromeExtensionId);
+        Assert.Equal("ddkjiahejlhfcafbddmgiahcphecmpfh", ExtensionsCatalog.Find(ExtensionsCatalog.IdUBlockOriginLite)!.ChromeExtensionId);
+        Assert.Equal("fdpohaocaechififmbbbbbknoalclacl", ExtensionsCatalog.Find(ExtensionsCatalog.IdGoFullPage)!.ChromeExtensionId);
+        Assert.Equal("dhdgffkkebhmkfjojejmpbldmpobfkfo", ExtensionsCatalog.Find(ExtensionsCatalog.IdTampermonkey)!.ChromeExtensionId);
+
+        Assert.Equal(new[] { ExtensionsCatalog.IdBypassGoogleRedirect }, ExtensionsCatalog.DefaultEnabledIds());
+    }
+
+    [Fact]
+    public void DarkReaderAndUBlockOriginLite_HaveVerifiedEdgeAndFirefoxMetadata()
+    {
+        var darkReader = ExtensionsCatalog.Find(ExtensionsCatalog.IdDarkReader);
+        Assert.NotNull(darkReader);
+        Assert.Equal("ifoakfbpdcdoeenechcleahebpibofpc", darkReader!.EdgeExtensionId);
+        Assert.Equal("addon@darkreader.org", darkReader.FirefoxExtensionId);
+        Assert.Contains("addons.mozilla.org/firefox/downloads/latest/darkreader/latest.xpi", darkReader.FirefoxInstallUrl);
+
+        var ubol = ExtensionsCatalog.Find(ExtensionsCatalog.IdUBlockOriginLite);
+        Assert.NotNull(ubol);
+        Assert.Equal("cimighlppcgcoapaliogpjjdehbnofhn", ubol!.EdgeExtensionId);
+        Assert.Equal("uBOLiteRedux@raymondhill.net", ubol.FirefoxExtensionId);
+        Assert.Contains("addons.mozilla.org/firefox/downloads/latest/ublock-origin-lite/latest.xpi", ubol.FirefoxInstallUrl);
+    }
+
+    [Fact]
+    public void BundledPngIcons_ExistInUiAssets_ForVisualCards()
+    {
+        var dir = new System.IO.DirectoryInfo(AppContext.BaseDirectory);
+        string? repoRoot = null;
+        while (dir != null)
+        {
+            if (System.IO.File.Exists(System.IO.Path.Combine(dir.FullName, "LockSuite.sln")))
+            {
+                repoRoot = dir.FullName;
+                break;
+            }
+            dir = dir.Parent;
+        }
+        if (repoRoot == null) return;
+
+        string iconsDir = System.IO.Path.Combine(repoRoot, "src", "LockSuite.UI", "Assets", "Extensions");
+        string[] expectedPngs =
+        {
+            "bypass-google-redirect.png",
+            "google-docs-offline.png",
+            "google-translate.png",
+            "google-chat-video-fixer.png",
+            "google-chat-audio-speed.png",
+            "prog-player.png",
+            "dark-reader.png",
+            "ublock-origin-lite.png",
+            "gofullpage.png",
+            "tampermonkey.png"
+        };
+        foreach (var file in expectedPngs)
+        {
+            string full = System.IO.Path.Combine(iconsDir, file);
+            Assert.True(System.IO.File.Exists(full), $"Falta el icono {full}");
+            Assert.True(new System.IO.FileInfo(full).Length > 0, $"Icono vacío {full}");
+        }
     }
 
     [Fact]
