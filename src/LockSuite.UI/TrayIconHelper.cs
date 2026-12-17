@@ -103,6 +103,8 @@ public sealed class TrayIconHelper : IDisposable
             safe = string.Concat(safe.AsSpan(0, MaxTooltipLength - 3), "...");
         }
 
+        if (string.Equals(_notifyIcon.Text, safe, StringComparison.Ordinal)) return;
+
         _notifyIcon.Text = safe;
     }
 

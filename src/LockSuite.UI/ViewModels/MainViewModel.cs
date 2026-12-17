@@ -214,6 +214,7 @@ public sealed class MainViewModel : ViewModelBase, IDisposable
                 OnPropertyChanged(nameof(SidebarStatusBackground));
                 OnPropertyChanged(nameof(SidebarStatusForeground));
                 OnPropertyChanged(nameof(SidebarDotColor));
+                OnPropertyChanged(nameof(TrayTooltipText));
             }
         }
     }
@@ -242,7 +243,10 @@ public sealed class MainViewModel : ViewModelBase, IDisposable
         set
         {
             if (SetProperty(ref _captivePortalRemainingSeconds, value))
+            {
                 OnPropertyChanged(nameof(CaptivePortalRemainingDisplay));
+                OnPropertyChanged(nameof(TrayTooltipText));
+            }
         }
     }
 
@@ -302,6 +306,33 @@ public sealed class MainViewModel : ViewModelBase, IDisposable
             if (IsSimulationMode || !IsWfpActive || IsDnsDown) return "#F9AB00";
             if (CaptivePortalActive) return "#1967D2";
             return "#1E8E3E";
+        }
+    }
+
+    public string TrayTooltipText
+    {
+        get
+        {
+            if (!IsConnected)
+            {
+                return _serviceState switch
+                {
+                    WindowsServiceState.NotInstalled => $"LockSuite {AppVersionText} — Servicio no instalado",
+                    WindowsServiceState.Stopped => $"LockSuite {AppVersionText} — Servicio detenido",
+                    WindowsServiceState.StartPending => $"LockSuite {AppVersionText} — Iniciando servicio...",
+                    WindowsServiceState.StopPending => $"LockSuite {AppVersionText} — Deteniendo servicio...",
+                    WindowsServiceState.AccessDenied => $"LockSuite {AppVersionText} — Acceso denegado",
+                    WindowsServiceState.Unknown when string.IsNullOrWhiteSpace(_lastIpcError) =>
+                        $"LockSuite {AppVersionText} — Conectando...",
+                    _ => $"LockSuite {AppVersionText} — Sin conexión"
+                };
+            }
+            if (IsDnsDown) return $"LockSuite {AppVersionText} — DNS detenido (red bloqueada)";
+            if (IsSimulationMode) return $"LockSuite {AppVersionText} — Modo simulación";
+            if (!IsWfpActive) return $"LockSuite {AppVersionText} — Filtro en espera";
+            if (CaptivePortalActive) return $"LockSuite {AppVersionText} — Portal cautivo ({CaptivePortalRemainingDisplay})";
+            if (HasUpdateAvailable) return $"LockSuite {AppVersionText} — Actualización disponible";
+            return $"LockSuite {AppVersionText} — Protección activa";
         }
     }
 
@@ -556,6 +587,7 @@ public sealed class MainViewModel : ViewModelBase, IDisposable
         OnPropertyChanged(nameof(SidebarStatusBackground));
         OnPropertyChanged(nameof(SidebarStatusForeground));
         OnPropertyChanged(nameof(SidebarDotColor));
+        OnPropertyChanged(nameof(TrayTooltipText));
     }
 
     public bool LearningMode
@@ -1694,6 +1726,7 @@ public sealed class MainViewModel : ViewModelBase, IDisposable
         OnPropertyChanged(nameof(CanCheckForUpdates));
         OnPropertyChanged(nameof(UpdateInstallBannerText));
         OnPropertyChanged(nameof(UpdateProgressBannerText));
+        OnPropertyChanged(nameof(TrayTooltipText));
     }
 
     public string GetClientAppVersion() => OwnAppVersion;

@@ -7,6 +7,7 @@ using System.Text;
 using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Input;
 using System.Windows.Media;
 using LockSuite.Core;
 using LockSuite.UI.Helpers;
@@ -41,7 +42,7 @@ public partial class MainWindow : Window
         if (_trayIcon == null)
         {
             _trayIcon = new TrayIconHelper(RestoreFromTray, ExitFromTray, OpenFeedbackFromTray);
-            _trayIcon.UpdateStatusTooltip($"LockSuite — {ViewModel.StatusMessage}");
+            _trayIcon.UpdateStatusTooltip(ViewModel.TrayTooltipText);
         }
 
         _wasDnsDown = ViewModel.IsDnsDown;
@@ -81,6 +82,29 @@ public partial class MainWindow : Window
         _trayIcon?.Dispose();
         _trayIcon = null;
         base.OnClosed(e);
+    }
+
+    protected override void OnPreviewKeyDown(KeyEventArgs e)
+    {
+        if (e.Key == Key.F && Keyboard.Modifiers == ModifierKeys.Control)
+        {
+            if (ViewInicio.IsVisible && TxtUserSearch.IsVisible)
+            {
+                TxtUserSearch.Focus();
+                TxtUserSearch.SelectAll();
+                e.Handled = true;
+                return;
+            }
+            if (ViewAdmin.IsVisible && AdminViewLista.IsVisible && TxtPackSearch.IsVisible)
+            {
+                TxtPackSearch.Focus();
+                TxtPackSearch.SelectAll();
+                e.Handled = true;
+                return;
+            }
+        }
+
+        base.OnPreviewKeyDown(e);
     }
 
     public void NotifySessionEnding()
@@ -266,9 +290,9 @@ public partial class MainWindow : Window
             }
             _wasDnsDown = isDnsDown;
         }
-        else if (e.PropertyName == nameof(MainViewModel.StatusMessage))
+        else if (e.PropertyName == nameof(MainViewModel.TrayTooltipText))
         {
-            _trayIcon?.UpdateStatusTooltip($"LockSuite — {ViewModel.StatusMessage}");
+            _trayIcon?.UpdateStatusTooltip(ViewModel.TrayTooltipText);
         }
         else if (e.PropertyName == nameof(MainViewModel.IsAuthenticated))
         {

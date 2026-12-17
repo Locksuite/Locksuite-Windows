@@ -471,7 +471,8 @@
                             <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
                                 <!-- Pill Search Bar -->
                                 <Border Background="#EFF3F8" BorderBrush="#DDE3EA" BorderThickness="1"
-                                        CornerRadius="22" Width="260" Height="40" Padding="14,0,8,0" Margin="0,0,8,0">
+                                        CornerRadius="22" Width="260" Height="40" Padding="14,0,8,0" Margin="0,0,8,0"
+                                        ToolTip="Buscar página (Ctrl+F)">
                                     <Grid>
                                         <Grid.ColumnDefinitions>
                                             <ColumnDefinition Width="Auto"/>
@@ -813,6 +814,9 @@
                                         <Run Text="Versión instalada: "/><Run Text="{Binding AppVersionText, Mode=OneWay}" FontWeight="SemiBold"/>
                                         <Run Text=" · Estado: "/><Run Text="{Binding UpdateStatusSummary, Mode=OneWay}" FontWeight="SemiBold"/>
                                     </TextBlock>
+                                    <TextBlock Margin="0,3,0,0" FontSize="12" Foreground="#5F6368" TextWrapping="Wrap">
+                                        <Run Text="Última comprobación: "/><Run Text="{Binding UpdateLastCheckText, Mode=OneWay}"/>
+                                    </TextBlock>
                                     <TextBlock Text="{Binding UpdateErrorText}" FontSize="12" Foreground="#C5221F" TextWrapping="Wrap"
                                                Margin="0,4,0,0" Visibility="{Binding HasUpdateError, Converter={StaticResource BoolToVis}}"/>
                                 </StackPanel>
@@ -1032,7 +1036,8 @@
                                 <TextBlock FontSize="12" Foreground="#5F6368" TextWrapping="Wrap" Margin="0,0,0,10"
                                            Text="«ejemplo.com» habilita el sitio y sus subdominios; «=ejemplo.com» solo ese host exacto; «lh*.ejemplo.com» comodín en la primera etiqueta. Los paquetes de bloqueo tienen prioridad sobre todo lo permitido."/>
 
-                                <Border Background="White" BorderBrush="#DDE3EA" BorderThickness="1" CornerRadius="20" Margin="0,0,0,12" Padding="14,6,8,6">
+                                <Border Background="White" BorderBrush="#DDE3EA" BorderThickness="1" CornerRadius="20" Margin="0,0,0,12" Padding="14,6,8,6"
+                                        ToolTip="Buscar paquete o dominio (Ctrl+F)">
                                     <Grid>
                                         <Grid.ColumnDefinitions>
                                             <ColumnDefinition Width="Auto"/>
