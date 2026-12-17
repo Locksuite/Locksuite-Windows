@@ -698,6 +698,10 @@ public sealed class UpdateManager : IDisposable
                     return RecordFailureResult("No se pudo iniciar el instalador de actualización.", cleanRemoteVersion);
                 }
 
+                // El instalador ya quedó lanzado: incluso si detiene este servicio dentro de PostLaunchObserveDelay,
+                // debemos conservar pending-update.json para verificar la versión tras el reinicio del servicio.
+                installerLaunched = true;
+
                 using (proc)
                 {
                     if (PostLaunchObserveDelay > TimeSpan.Zero)
@@ -723,14 +727,16 @@ public sealed class UpdateManager : IDisposable
                     }
                 }
 
-                installerLaunched = true;
                 RecordInstalledResult(cleanRemoteVersion);
                 _logger.LogInformation("Instalador de LockSuite lanzado con éxito para actualización a v{Version}.", remoteVer);
                 return (true, CheckOutcome.Installed);
             }
             catch (OperationCanceledException) when (ct.IsCancellationRequested)
             {
-                TryDeleteFile(pendingPath);
+                if (!installerLaunched)
+                {
+                    TryDeleteFile(pendingPath);
+                }
                 throw;
             }
             catch (Exception ex)

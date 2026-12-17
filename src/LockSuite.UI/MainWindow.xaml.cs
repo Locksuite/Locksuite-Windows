@@ -198,8 +198,8 @@ public partial class MainWindow : Window
         string escapedPath = uiExePath.Replace("'", "''");
         string script =
             $"$ui = '{escapedPath}'; " +
-            "$deadline = [DateTime]::UtcNow.AddSeconds(120); " +
-            "$phase1Limit = [DateTime]::UtcNow.AddSeconds(15); " +
+            "$deadline = [DateTime]::UtcNow.AddSeconds(180); " +
+            "$phase1Limit = [DateTime]::UtcNow.AddSeconds(45); " +
             "$sawTransition = $false; " +
             "while ([DateTime]::UtcNow -lt $phase1Limit) { " +
             "  $setup = Get-Process -Name 'LockSuiteSetup*' -ErrorAction SilentlyContinue; " +
@@ -213,7 +213,9 @@ public partial class MainWindow : Window
             "  $svc = Get-Service -Name 'LockSuiteService' -ErrorAction SilentlyContinue; " +
             "  if (-not $setup -and $svc -and $svc.Status -eq 'Running' -and (Test-Path -LiteralPath $ui)) { " +
             "    Start-Sleep -Milliseconds 600; " +
-            "    Start-Process -FilePath $ui; " +
+            "    if (-not (Get-Process -Name 'LockSuite.UI' -ErrorAction SilentlyContinue)) { " +
+            "      Start-Process -FilePath $ui; " +
+            "    }; " +
             "    exit 0; " +
             "  }; " +
             "  Start-Sleep -Milliseconds 750; " +
@@ -346,6 +348,11 @@ public partial class MainWindow : Window
         NavAyuda.IsChecked = tag == "Ayuda";
         BtnConfigGear.Background = Brushes.Transparent;
         ViewModel.ActiveTab = tag;
+
+        if (tag == "Extensiones")
+        {
+            ViewModel.RefreshRunningBrowsersState();
+        }
     }
 
     private void ShowAdminSection()
@@ -1115,6 +1122,63 @@ public partial class MainWindow : Window
             MessageBox.Show(this,
                 $"No se pudo copiar al portapapeles ({ex.Message}).\n\nAbrí manualmente:\n{item.ChromeDetailsUrl}",
                 "Copiar ruta", MessageBoxButton.OK, MessageBoxImage.Information);
+        }
+    }
+
+    private async void BtnRestartBrowsers_Click(object sender, RoutedEventArgs e)
+        => await RunSafeAsync(async () =>
+        {
+            var running = BrowserProcessHelper.GetRunningBrowsers();
+            if (running.Count == 0)
+            {
+                ViewModel.RefreshRunningBrowsersState();
+                MessageBox.Show(this,
+                    "No hay navegadores abiertos ni en segundo plano en este momento. Al abrir tu navegador, las extensiones se aplicarán automáticamente.",
+                    "Extensiones", MessageBoxButton.OK, MessageBoxImage.Information);
+                return;
+            }
+
+            string names = string.Join(", ", running.Select(b => b.DisplayName));
+            var confirm = MessageBox.Show(this,
+                $"Se encontraron procesos activos (incluidos procesos en segundo plano) de:\n• {names}\n\n" +
+                "Reiniciarlos cerrará sus pestañas abiertas para recargar al instante las extensiones agregadas o quitadas.\n\n" +
+                "¿Querés reiniciar los navegadores ahora?",
+                "Reiniciar navegadores",
+                MessageBoxButton.YesNo,
+                MessageBoxImage.Question);
+            if (confirm != MessageBoxResult.Yes) return;
+
+            var res = await Task.Run(() => BrowserProcessHelper.RestartBrowsers(running));
+            ViewModel.RefreshRunningBrowsersState();
+
+            string msg = res.RelaunchedNames.Count > 0
+                ? $"Se reiniciaron los navegadores ({string.Join(", ", res.RelaunchedNames)}). Las extensiones ya deberían aplicarse en pocos segundos."
+                : "Se cerraron los procesos ocultos en segundo plano. Cuando abras el navegador, las extensiones ya aparecerán listas.";
+            MessageBox.Show(this, msg, "Extensiones aplicadas", MessageBoxButton.OK, MessageBoxImage.Information);
+        }, "Reiniciar navegadores");
+
+    private void BtnOpenBrowserPolicy_Click(object sender, RoutedEventArgs e)
+    {
+        if (BrowserProcessHelper.TryOpenPolicyPage(out var browserName))
+        {
+            MessageBox.Show(this,
+                $"Se abrió la pantalla de políticas en {browserName}. Tocá el botón «Volver a cargar las políticas» arriba a la izquierda para aplicar los cambios sin cerrar tus pestañas.",
+                "Recargar políticas", MessageBoxButton.OK, MessageBoxImage.Information);
+            return;
+        }
+
+        try
+        {
+            Clipboard.SetText("chrome://policy");
+            MessageBox.Show(this,
+                "No se pudo abrir automáticamente en el navegador activo. Copiamos «chrome://policy» al portapapeles: pegalo en la barra de direcciones y tocá «Volver a cargar las políticas».",
+                "Recargar políticas", MessageBoxButton.OK, MessageBoxImage.Information);
+        }
+        catch (Exception ex)
+        {
+            MessageBox.Show(this,
+                $"Abrí «chrome://policy» en tu navegador y tocá «Volver a cargar las políticas». ({ex.Message})",
+                "Recargar políticas", MessageBoxButton.OK, MessageBoxImage.Information);
         }
     }
 

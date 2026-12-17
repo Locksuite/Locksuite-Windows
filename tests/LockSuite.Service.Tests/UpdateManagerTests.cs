@@ -784,6 +784,91 @@ public class UpdateManagerTests
         }
     }
 
+    [Fact]
+    public async Task CheckAndApplyUpdate_PreservesPendingUpdate_WhenCanceledDuringPostLaunchObserveDelay()
+    {
+        string tempDir = Path.Combine(Path.GetTempPath(), "ls_upd_cancel_" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(tempDir);
+
+        try
+        {
+            const string assetName = "LockSuiteSetup-99.0.0.exe";
+            string json = $$"""
+            {
+                "tag_name": "v99.0.0",
+                "assets": [
+                    {
+                        "name": "{{assetName}}",
+                        "browser_download_url": "https://github.com/Locksuite/Locksuite-Windows/releases/download/v99.0.0/{{assetName}}"
+                    },
+                    {
+                        "name": "SHA256SUMS.txt",
+                        "browser_download_url": "https://github.com/Locksuite/Locksuite-Windows/releases/download/v99.0.0/SHA256SUMS.txt"
+                    }
+                ]
+            }
+            """;
+
+            byte[] fakeExeBytes = new byte[1_050_000];
+            string realSha = Convert.ToHexString(SHA256.HashData(fakeExeBytes)).ToLowerInvariant();
+            string sums = $"{realSha}  {assetName}\n";
+
+            var handler = new MockHttpMessageHandler(req =>
+            {
+                string url = req.RequestUri?.ToString() ?? "";
+                if (url.EndsWith("/releases/latest", StringComparison.OrdinalIgnoreCase))
+                {
+                    return new HttpResponseMessage(HttpStatusCode.OK)
+                    {
+                        Content = new StringContent(json, Encoding.UTF8, "application/json")
+                    };
+                }
+                if (url.EndsWith(assetName, StringComparison.OrdinalIgnoreCase))
+                {
+                    return new HttpResponseMessage(HttpStatusCode.OK)
+                    {
+                        Content = new ByteArrayContent(fakeExeBytes)
+                    };
+                }
+                if (url.EndsWith("SHA256SUMS.txt", StringComparison.OrdinalIgnoreCase))
+                {
+                    return new HttpResponseMessage(HttpStatusCode.OK)
+                    {
+                        Content = new StringContent(sums, Encoding.UTF8, "text/plain")
+                    };
+                }
+                return new HttpResponseMessage(HttpStatusCode.NotFound);
+            });
+
+            using var cts = new CancellationTokenSource();
+            var stubProc = new StubUpdateProcess();
+
+            using var client = new HttpClient(handler);
+            using var manager = new UpdateManager(NullLogger<UpdateManager>.Instance, client)
+            {
+                UpdatesDirectoryOverride = tempDir,
+                LogsDirectoryOverride = tempDir,
+                PreInstallNotifyDelay = TimeSpan.Zero,
+                PostLaunchObserveDelay = TimeSpan.FromSeconds(10),
+                ProcessStarterOverride = _ =>
+                {
+                    cts.CancelAfter(50);
+                    return stubProc;
+                }
+            };
+
+            bool result = await manager.CheckAndApplyUpdateAsync(cts.Token);
+
+            Assert.False(result);
+            Assert.True(File.Exists(Path.Combine(tempDir, "pending-update.json")));
+            Assert.True(File.Exists(Path.Combine(tempDir, assetName)));
+        }
+        finally
+        {
+            try { Directory.Delete(tempDir, recursive: true); } catch { }
+        }
+    }
+
     private static byte[] BuildTwoARecordsResponse(byte[] query, IPAddress ip1, IPAddress ip2)
     {
         byte[] resp = new byte[query.Length + 32];

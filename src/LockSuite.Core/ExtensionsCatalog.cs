@@ -72,7 +72,7 @@ public static class ExtensionsCatalog
             ShortTag = "Recomendada",
             Summary = "Desenvuelve y redirige automáticamente enlaces tipo google.com/url?q=... (muy comunes en Google Chat o mails) directo al destino permitido (por ejemplo Google Drive) sin intentar abrir google.com.",
             KosherNote = "Auditada (v1.0.4, 23 líneas locales): solo lee parámetros q/url/imgurl cuando la pestaña apunta a google.*/url o /imgres. Sin red externa ni seguimiento; no abre el buscador de Google.",
-            SupportedBrowsersSummary = "Chrome, Brave y Firefox (en Edge solo en equipos con dominio empresarial)",
+            SupportedBrowsersSummary = "Google Chrome, Brave y Firefox",
             ChromeExtensionId = "cebdpiiapajkceonikbjoikdchpnbdid",
             FirefoxExtensionId = "{919d395c-f1ab-4f6d-a76e-2ee2a60efa6e}",
             FirefoxInstallUrl = "https://addons.mozilla.org/firefox/downloads/latest/bypass-google-redirect-notice/latest.xpi",
@@ -87,7 +87,7 @@ public static class ExtensionsCatalog
             ShortTag = "Google Docs / Drive",
             Summary = "Oficial de Google: permite ver y editar archivos de Docs, Hojas de cálculo y Presentaciones incluso si se corta Wi-Fi o hay microcortes de red.",
             KosherNote = "Auditada (v1.113.1): permisos locales de almacenamiento y offscreen; opera únicamente en docs.google.com y drive.google.com.",
-            SupportedBrowsersSummary = "Google Chrome y Brave (en Edge solo en equipos con dominio empresarial)",
+            SupportedBrowsersSummary = "Google Chrome y Brave",
             ChromeExtensionId = "ghbmnnjooekpmoecnnnilnnbdlolhkhi",
             DefaultEnabled = false
         },
@@ -100,7 +100,7 @@ public static class ExtensionsCatalog
             ShortTag = "Idiomas",
             Summary = "Traduce palabras o frases seleccionadas directamente sobre la página abierta. Requiere que el administrador tenga activado el paquete «Google Traductor».",
             KosherNote = "Auditada (v2.0.18): usa exclusivamente translate.google.com, translate.googleapis.com y translate-pa.googleapis.com; si Traductor está desactivado, falla cerrado sin abrir proxies.",
-            SupportedBrowsersSummary = "Google Chrome y Brave (en Edge solo en equipos con dominio empresarial)",
+            SupportedBrowsersSummary = "Google Chrome y Brave",
             ChromeExtensionId = "aapbdbdomjkkjkaonfhkkikfgjllcleb",
             DefaultEnabled = false
         },

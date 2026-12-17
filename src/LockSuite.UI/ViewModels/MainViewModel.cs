@@ -9,6 +9,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using System.Windows.Threading;
 using LockSuite.Core;
+using LockSuite.UI.Helpers;
 
 namespace LockSuite.UI.ViewModels;
 
@@ -802,6 +803,14 @@ public sealed class MainViewModel : ViewModelBase, IDisposable
     public bool HasAnyFilteredExtensions => FilteredExtensions.Count > 0;
     public string ExtensionsSummaryText => $"{Extensions.Count(e => e.Enabled)} de {Extensions.Count} agregadas";
 
+    private IReadOnlyList<RunningBrowserInfo> _runningBrowsers = Array.Empty<RunningBrowserInfo>();
+
+    public bool HasRunningBrowsers => _runningBrowsers.Count > 0;
+    public bool HasRunningChromiumPolicyBrowser => _runningBrowsers.Any(b => !string.IsNullOrWhiteSpace(b.PolicySchemeUrl));
+    public string RunningBrowsersSummaryText => HasRunningBrowsers
+        ? $"Navegadores activos (incluso en segundo plano): {string.Join(", ", _runningBrowsers.Select(b => b.DisplayName))}. Cerrarlos con la X a veces deja procesos ocultos; reinicialos abajo para aplicar cambios al instante."
+        : "";
+
     public MainViewModel()
     {
         ApplyExtensionFilter();
@@ -955,6 +964,9 @@ public sealed class MainViewModel : ViewModelBase, IDisposable
                     _captivePortalOutcome = null;
                 }
 
+                // Capturar si veníamos desconectados antes de levantar IsConnected = true,
+                // así al reconectar sincronizamos configuraciones y extensiones si cambiaron.
+                bool wasDisconnected = !IsConnected;
                 IsConnected = true;
 
                 ApplyUpdateStatus(status.UpdateStatus);
@@ -973,10 +985,15 @@ public sealed class MainViewModel : ViewModelBase, IDisposable
                 // Estado del modo de prueba
                 await RefreshTrialAsync();
 
-                // Cargar configuración si la lista está vacía o cambió la versión del servicio
-                if ((Packs.Count == 0 || versionChanged) && IsConnected)
+                // Cargar configuración si la lista está vacía, si reconectamos o cambió la versión del servicio
+                if ((Packs.Count == 0 || wasDisconnected || versionChanged) && IsConnected)
                 {
                     await ReloadConfigAsync();
+                }
+
+                if (string.Equals(ActiveTab, "Extensiones", StringComparison.Ordinal))
+                {
+                    RefreshRunningBrowsersState();
                 }
             }
             else
@@ -1217,11 +1234,25 @@ public sealed class MainViewModel : ViewModelBase, IDisposable
         OnPropertyChanged(nameof(HasAnyFilteredExtensions));
     }
 
+    public void RefreshRunningBrowsersState()
+    {
+        _runningBrowsers = BrowserProcessHelper.GetRunningBrowsers();
+        OnPropertyChanged(nameof(HasRunningBrowsers));
+        OnPropertyChanged(nameof(HasRunningChromiumPolicyBrowser));
+        OnPropertyChanged(nameof(RunningBrowsersSummaryText));
+    }
+
     public async Task<(bool Success, SetBrowserExtensionResultDto? Result, string? Error)> ToggleBrowserExtensionAsync(
         ExtensionItemViewModel item)
     {
         if (item == null) return (false, null, "Extensión inválida.");
         if (item.IsBusy) return (false, null, "Operación en curso.");
+        if (!IsConnected)
+        {
+            item.LastFeedbackIsWarning = true;
+            item.LastFeedback = "LockSuite no está conectado con el servicio. Verificá que LockSuiteService esté en ejecución.";
+            return (false, null, item.LastFeedback);
+        }
 
         bool targetState = !item.Enabled;
         item.IsBusy = true;
@@ -1247,6 +1278,8 @@ public sealed class MainViewModel : ViewModelBase, IDisposable
                 OnPropertyChanged(nameof(ExtensionsSummaryText));
             }
 
+            RefreshRunningBrowsersState();
+
             if (!string.IsNullOrWhiteSpace(result?.Warning))
             {
                 item.LastFeedbackIsWarning = true;
@@ -1254,10 +1287,32 @@ public sealed class MainViewModel : ViewModelBase, IDisposable
             }
             else
             {
-                item.LastFeedbackIsWarning = false;
-                item.LastFeedback = targetState
-                    ? "Agregada correctamente. Si el navegador está abierto, cerralo y volvé a abrirlo (o recargá en chrome://policy) para verla enseguida."
-                    : "Quitada del navegador. Si el navegador está abierto, cerralo y volvé a abrirlo para completar el cambio.";
+                var compatRunning = _runningBrowsers
+                    .Where(b => IsBrowserCompatibleWithExtension(item.Definition, b.Key))
+                    .ToList();
+                bool onlyEdgeRunning = targetState
+                    && !item.Definition.SupportsEdgeStore
+                    && _runningBrowsers.Any(b => b.Key == "edge")
+                    && !compatRunning.Any(b => b.Key is "chrome" or "brave");
+
+                if (onlyEdgeRunning)
+                {
+                    item.LastFeedbackIsWarning = true;
+                    item.LastFeedback = "Agregada para Google Chrome y Brave. Microsoft Edge doméstico no admite extensiones de Chrome Web Store (usá Chrome o Brave para esta extensión).";
+                }
+                else if (compatRunning.Count > 0)
+                {
+                    string names = string.Join(", ", compatRunning.Select(b => b.DisplayName));
+                    item.LastFeedbackIsWarning = false;
+                    item.LastFeedback = $"{(targetState ? "Agregada" : "Quitada")} correctamente. {names} sigue activo (incluso en segundo plano): tocá «Aplicar ahora (reiniciar navegadores)» arriba o recargá chrome://policy.";
+                }
+                else
+                {
+                    item.LastFeedbackIsWarning = false;
+                    item.LastFeedback = targetState
+                        ? "Agregada correctamente. Se instalará automáticamente la próxima vez que abras un navegador compatible."
+                        : "Quitada correctamente. Se desinstalará automáticamente al abrir el navegador.";
+                }
             }
 
             return (true, result, null);
@@ -1267,6 +1322,16 @@ public sealed class MainViewModel : ViewModelBase, IDisposable
             item.IsBusy = false;
         }
     }
+
+    private static bool IsBrowserCompatibleWithExtension(BrowserExtensionDefinition def, string browserKey)
+        => browserKey switch
+        {
+            "chrome" => def.SupportsChrome,
+            "brave" => def.SupportsChrome,
+            "edge" => def.SupportsEdgeStore,
+            "firefox" => def.SupportsFirefox,
+            _ => false
+        };
 
     private static string GetPackKey(string? id, string name, bool blocks)
         => !string.IsNullOrWhiteSpace(id)

@@ -89,7 +89,10 @@ public class BrowserExtensionPolicyTests : IDisposable
         Assert.Null(store.GetStringValue(BrowserExtensionPolicyManager.ChromeForceListSubKey, "9053"));
         Assert.NotNull(store.GetStringValue(BrowserExtensionPolicyManager.ChromeForceListSubKey, "9051"));
 
-        // Edge: Tampermonkey, Dark Reader y uBlock Origin Lite usan su ID nativo de Edge Add-ons
+        // Edge: Tampermonkey, Dark Reader y uBlock Origin Lite usan su ID nativo de Edge Add-ons;
+        // las Chrome-only (ej. 9052/9053) no ensucian edge://policy con entradas ignoradas.
+        Assert.Null(store.GetStringValue(BrowserExtensionPolicyManager.EdgeForceListSubKey, "9052"));
+        Assert.Null(store.GetStringValue(BrowserExtensionPolicyManager.EdgeForceListSubKey, "9053"));
         Assert.Equal("iikmkjmpaadaobahmlepeloendndfphd;https://edge.microsoft.com/extensionwebstorebase/v1/crx",
             store.GetStringValue(BrowserExtensionPolicyManager.EdgeForceListSubKey, "9054"));
         Assert.Equal("ifoakfbpdcdoeenechcleahebpibofpc;https://edge.microsoft.com/extensionwebstorebase/v1/crx",

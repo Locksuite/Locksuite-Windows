@@ -87,12 +87,14 @@ Root: HKLM; Subkey: "SOFTWARE\Policies\Mozilla\Firefox\DNSOverHTTPS"; ValueType:
 ; Google envuelve los enlaces compartidos en Google Chat, Gmail, etc. en 'google.com/url?q=...'.
 ; Al bloquear google.com para impedir el buscador y Gemini, esos enlaces quedan bloqueados.
 ; Esta directiva instala de forma silenciosa la extension de codigo abierto "Don't track me Google"
-; (de Rob Wu, equipo Chromium/Mozilla) en Chrome, Edge y Firefox, la cual desenvuelve los enlaces al instante
+; (de Rob Wu, equipo Chromium/Mozilla) en Chrome, Brave y Firefox, la cual desenvuelve los enlaces al instante
 ; permitiendo abrir directamente el destino (ej. Google Drive) sin pasar por el buscador de Google.
+; En Edge domiestico sin dominio AD, ExtensionInstallForcelist ignora clients2.google.com y marca advertencia en edge://policy,
+; por lo que limpiamos cualquier entrada heredada en Edge para la ranura 9051.
 Root: HKLM; Subkey: "SOFTWARE\Policies\Google\Chrome\ExtensionInstallForcelist"; ValueType: string; ValueName: "9051"; ValueData: "gdbofhhdmcladcmmfjolgndfkpobecpg;https://clients2.google.com/service/update2/crx"; Flags: uninsdeletevalue
 Root: HKLM; Subkey: "SOFTWARE\Policies\BraveSoftware\Brave\ExtensionInstallForcelist"; ValueType: string; ValueName: "9051"; ValueData: "gdbofhhdmcladcmmfjolgndfkpobecpg;https://clients2.google.com/service/update2/crx"; Flags: uninsdeletevalue
 Root: HKLM; Subkey: "SOFTWARE\Policies\Microsoft\Edge"; ValueType: dword; ValueName: "ControlDefaultStateOfAllowExtensionFromOtherStoresSettingEnabled"; ValueData: "1"; Flags: uninsdeletevalue
-Root: HKLM; Subkey: "SOFTWARE\Policies\Microsoft\Edge\ExtensionInstallForcelist"; ValueType: string; ValueName: "9051"; ValueData: "gdbofhhdmcladcmmfjolgndfkpobecpg;https://clients2.google.com/service/update2/crx"; Flags: uninsdeletevalue
+Root: HKLM; Subkey: "SOFTWARE\Policies\Microsoft\Edge\ExtensionInstallForcelist"; ValueType: none; ValueName: "9051"; Flags: deletevalue
 Root: HKLM; Subkey: "SOFTWARE\Policies\Mozilla\Firefox\Extensions\Install"; ValueType: string; ValueName: "9051"; ValueData: "https://addons.mozilla.org/firefox/downloads/latest/dont-track-me-google1/latest.xpi"; Flags: uninsdeletevalue
 
 [Icons]
@@ -301,6 +303,50 @@ begin
   Result := not IsProcessRunning(ImageName);
 end;
 
+function TryOpenExclusive(const FilePath: String): Boolean;
+var
+  fs: TFileStream;
+begin
+  Result := False;
+  try
+    fs := TFileStream.Create(FilePath, fmOpenReadWrite or fmShareExclusive);
+    try
+      Result := True;
+    finally
+      fs.Free;
+    end;
+  except
+    Result := False;
+  end;
+end;
+
+function WaitFileUnlocked(const FilePath, ProcessName: String; TimeoutMs: Integer): Boolean;
+var
+  taskkillExe: String;
+  elapsed, rc: Integer;
+begin
+  Result := True;
+  if not FileExists(FilePath) then Exit;
+
+  taskkillExe := ExpandConstant('{sys}\taskkill.exe');
+  elapsed := 0;
+  while elapsed < TimeoutMs do
+  begin
+    if TryOpenExclusive(FilePath) then
+    begin
+      Result := True;
+      Exit;
+    end;
+    if (ProcessName <> '') and IsProcessRunning(ProcessName) then
+    begin
+      Exec(taskkillExe, '/F /IM ' + ProcessName, '', SW_HIDE, ewWaitUntilTerminated, rc);
+    end;
+    Sleep(250);
+    elapsed := elapsed + 250;
+  end;
+  Result := False;
+end;
+
 function IsServiceInstalled(): Boolean;
 var
   scExe: String;
@@ -308,6 +354,73 @@ var
 begin
   scExe := ExpandConstant('{sys}\sc.exe');
   Result := Exec(scExe, 'query LockSuiteService', '', SW_HIDE, ewWaitUntilTerminated, rc) and (rc = 0);
+end;
+
+procedure RestoreServiceFailureRecovery();
+var
+  scExe: String;
+  rc: Integer;
+begin
+  scExe := ExpandConstant('{sys}\sc.exe');
+  Exec(scExe, 'failure LockSuiteService reset= 86400 actions= restart/5000/restart/5000/restart/5000', '', SW_HIDE, ewWaitUntilTerminated, rc);
+  AppendInstallLog('RestoreServiceFailureRecovery (failure): rc=' + IntToStr(rc));
+  Exec(scExe, 'failureflag LockSuiteService 1', '', SW_HIDE, ewWaitUntilTerminated, rc);
+  AppendInstallLog('RestoreServiceFailureRecovery (failureflag): rc=' + IntToStr(rc));
+end;
+
+function WaitServiceRunning(TimeoutSec: Integer): Boolean;
+var
+  cmdExe, scExe, outFile, upperOut: String;
+  i, maxIter, rc: Integer;
+  rawOut: AnsiString;
+begin
+  Result := False;
+  cmdExe := ExpandConstant('{sys}\cmd.exe');
+  scExe := ExpandConstant('{sys}\sc.exe');
+  outFile := ExpandConstant('{tmp}\ls_scq_run.txt');
+  maxIter := TimeoutSec * 2;
+  if maxIter < 1 then maxIter := 1;
+
+  for i := 1 to maxIter do
+  begin
+    DeleteFile(outFile);
+    Exec(cmdExe, '/c ""' + scExe + '" query LockSuiteService > "' + outFile + '" 2>&1"', '', SW_HIDE, ewWaitUntilTerminated, rc);
+    if LoadStringFromFile(outFile, rawOut) then
+    begin
+      upperOut := UpperCase(String(rawOut));
+      if Pos('RUNNING', upperOut) > 0 then
+      begin
+        DeleteFile(outFile);
+        Result := True;
+        Exit;
+      end;
+    end;
+    Sleep(500);
+  end;
+
+  DeleteFile(outFile);
+end;
+
+procedure LogServiceQueryState(const Prefix: String);
+var
+  cmdExe, scExe, outFile: String;
+  rc: Integer;
+  rawOut: AnsiString;
+begin
+  cmdExe := ExpandConstant('{sys}\cmd.exe');
+  scExe := ExpandConstant('{sys}\sc.exe');
+  outFile := ExpandConstant('{tmp}\ls_scq_diag.txt');
+  DeleteFile(outFile);
+  Exec(cmdExe, '/c ""' + scExe + '" query LockSuiteService > "' + outFile + '" 2>&1"', '', SW_HIDE, ewWaitUntilTerminated, rc);
+  if LoadStringFromFile(outFile, rawOut) then
+  begin
+    AppendInstallLog(Prefix + ' (rc=' + IntToStr(rc) + '): ' + Trim(String(rawOut)));
+  end
+  else
+  begin
+    AppendInstallLog(Prefix + ' (rc=' + IntToStr(rc) + ', sin salida).');
+  end;
+  DeleteFile(outFile);
 end;
 
 procedure RepairExistingAcls();
@@ -395,8 +508,8 @@ end;
 procedure CurStepChanged(CurStep: TSetupStep);
 var
   svc, uiExe, scExe, tmp, action, extra, installLogHint: String;
-  rc, rc2, hours, minutes: Integer;
-  ok, installOk, startOk: Boolean;
+  rc, rc2, retry, hours, minutes: Integer;
+  ok, ok2, installOk, startOk: Boolean;
 begin
   if CurStep = ssPostInstall then
   begin
@@ -466,6 +579,7 @@ begin
       AppendInstallLog('ERROR CRITICO: --install fallo (exec=' + IntToStr(Ord(ok)) + ', rc=' + IntToStr(rc) + ').');
       if ServiceExistedBefore then
       begin
+        RestoreServiceFailureRecovery();
         Exec(scExe, 'start LockSuiteService', '', SW_HIDE, ewWaitUntilTerminated, rc2);
         AppendInstallLog('Fallback sc start tras fallo de --install: rc=' + IntToStr(rc2));
       end;
@@ -481,15 +595,25 @@ begin
     startOk := ok and ((rc = 0) or (rc = 1056));
     if not startOk then
     begin
-      AppendInstallLog('ADVERTENCIA: --start fallo (exec=' + IntToStr(Ord(ok)) + ', rc=' + IntToStr(rc) + '). Intentando sc start...');
-      if Exec(scExe, 'start LockSuiteService', '', SW_HIDE, ewWaitUntilTerminated, rc2) and ((rc2 = 0) or (rc2 = 1056)) then
+      AppendInstallLog('ADVERTENCIA: --start fallo (exec=' + IntToStr(Ord(ok)) + ', rc=' + IntToStr(rc) + '). Reaplicando failure recovery e intentando sc start...');
+      LogServiceQueryState('Estado SCM tras fallo --start');
+      RestoreServiceFailureRecovery();
+      for retry := 1 to 2 do
       begin
-        AppendInstallLog('sc start de respaldo tuvo exito (rc=' + IntToStr(rc2) + ').');
-        startOk := True;
-      end
-      else
+        Sleep(1500);
+        ok2 := Exec(scExe, 'start LockSuiteService', '', SW_HIDE, ewWaitUntilTerminated, rc2);
+        AppendInstallLog('sc start respaldo intento ' + IntToStr(retry) + ': exec=' + IntToStr(Ord(ok2)) + ', rc=' + IntToStr(rc2));
+        if ok2 and ((rc2 = 0) or (rc2 = 1056)) and WaitServiceRunning(15) then
+        begin
+          AppendInstallLog('sc start de respaldo tuvo exito en intento ' + IntToStr(retry) + ' (RUNNING confirmado).');
+          startOk := True;
+          Break;
+        end;
+      end;
+      if not startOk then
       begin
         AppendInstallLog('ERROR CRITICO: sc start de respaldo tambien fallo (rc=' + IntToStr(rc2) + ').');
+        LogServiceQueryState('Estado SCM final tras fallo sc start');
       end;
     end;
 
@@ -510,19 +634,20 @@ begin
   end;
 end;
 
-function WaitServiceStoppedOnce(): Boolean;
+function WaitServiceStopped(TimeoutSec: Integer): Boolean;
 var
   cmdExe, scExe, outFile, upperOut: String;
-  i, rc: Integer;
+  i, maxIter, rc: Integer;
   rawOut: AnsiString;
 begin
   Result := False;
   cmdExe := ExpandConstant('{sys}\cmd.exe');
   scExe := ExpandConstant('{sys}\sc.exe');
   outFile := ExpandConstant('{tmp}\ls_scq.txt');
+  maxIter := TimeoutSec * 2;
+  if maxIter < 1 then maxIter := 1;
 
-  { Espera hasta 35 s (70 x 500 ms) cubriendo PowerShellTimeoutMs (25 s) + Rollback de WFP. }
-  for i := 1 to 70 do
+  for i := 1 to maxIter do
   begin
     DeleteFile(outFile);
     Exec(cmdExe, '/c ""' + scExe + '" query LockSuiteService > "' + outFile + '" 2>&1"', '', SW_HIDE, ewWaitUntilTerminated, rc);
@@ -536,7 +661,7 @@ begin
     if LoadStringFromFile(outFile, rawOut) then
     begin
       upperOut := UpperCase(String(rawOut));
-      if (Pos('STOPPED', upperOut) > 0) or (Pos(': 1 ', upperOut) > 0) or (Pos('1060', upperOut) > 0) then
+      if (Pos('STOPPED', upperOut) > 0) or (Pos('1060', upperOut) > 0) then
       begin
         DeleteFile(outFile);
         Result := True;
@@ -549,14 +674,20 @@ begin
   DeleteFile(outFile);
 end;
 
+function WaitServiceStoppedOnce(): Boolean;
+begin
+  { Espera hasta 35 s (70 x 500 ms) cubriendo PowerShellTimeoutMs + Rollback de WFP. }
+  Result := WaitServiceStopped(35);
+end;
+
 { En una actualizacion, reparar ACLs previas (por si venian rotas de v0.6.0-0.6.4), detener
   el servicio y cerrar la GUI ANTES de copiar archivos, para poder sobrescribir los binarios.
   En una instalacion limpia estos comandos son inofensivos. }
 function PrepareToInstall(var NeedsRestart: Boolean): String;
 var
   scExe, taskkillExe, svcPath: String;
-  rc: Integer;
-  stopped, exited: Boolean;
+  i, rc: Integer;
+  stopped, exited, unlocked: Boolean;
 begin
   Result := '';
   NeedsRestart := False;
@@ -582,15 +713,24 @@ begin
 
     Exec(scExe, 'stop LockSuiteService', '', SW_HIDE, ewWaitUntilTerminated, rc);
     AppendInstallLog('sc stop LockSuiteService: rc=' + IntToStr(rc));
+    for i := 1 to 5 do
+    begin
+      if rc <> 1061 then Break;
+      AppendInstallLog('sc stop devolvio 1061 (servicio aun no acepta controles); reintentando (' + IntToStr(i) + '/5)...');
+      Sleep(1000);
+      Exec(scExe, 'stop LockSuiteService', '', SW_HIDE, ewWaitUntilTerminated, rc);
+      AppendInstallLog('sc stop LockSuiteService reintento ' + IntToStr(i) + ': rc=' + IntToStr(rc));
+    end;
 
-    stopped := WaitServiceStoppedOnce();
-    AppendInstallLog('WaitServiceStoppedOnce (35s): stopped=' + IntToStr(Ord(stopped)));
+    stopped := WaitServiceStopped(35);
+    AppendInstallLog('WaitServiceStopped (35s): stopped=' + IntToStr(Ord(stopped)));
 
     if not stopped then
     begin
       Exec(taskkillExe, '/F /IM LockSuite.Service.exe', '', SW_HIDE, ewWaitUntilTerminated, rc);
       exited := WaitProcessExited('LockSuite.Service.exe', 10000);
-      AppendInstallLog('taskkill /F LockSuite.Service.exe: rc=' + IntToStr(rc) + ' exited=' + IntToStr(Ord(exited)));
+      stopped := WaitServiceStopped(10);
+      AppendInstallLog('taskkill /F LockSuite.Service.exe: rc=' + IntToStr(rc) + ' exited=' + IntToStr(Ord(exited)) + ' scStopped=' + IntToStr(Ord(stopped)));
 
       if FileExists(svcPath) then
       begin
@@ -608,7 +748,8 @@ begin
           terminarlo evita que restartreplace deje la version vieja y pida reiniciar Windows. }
         Exec(taskkillExe, '/F /IM LockSuite.Service.exe', '', SW_HIDE, ewWaitUntilTerminated, rc);
         exited := WaitProcessExited('LockSuite.Service.exe', 10000);
-        AppendInstallLog('taskkill /F LockSuite.Service.exe (post-STOPPED lingering): rc=' + IntToStr(rc) + ' exited=' + IntToStr(Ord(exited)));
+        stopped := WaitServiceStopped(10);
+        AppendInstallLog('taskkill /F LockSuite.Service.exe (post-STOPPED lingering): rc=' + IntToStr(rc) + ' exited=' + IntToStr(Ord(exited)) + ' scStopped=' + IntToStr(Ord(stopped)));
 
         if FileExists(svcPath) then
         begin
@@ -621,6 +762,19 @@ begin
   end;
 
   StopUiProcesses();
+
+  unlocked := WaitFileUnlocked(svcPath, 'LockSuite.Service.exe', 10000);
+  if not unlocked then AppendInstallLog('ADVERTENCIA: LockSuite.Service.exe sigue bloqueado antes de [Files].');
+  unlocked := WaitFileUnlocked(ExpandConstant('{app}\service\LockSuite.Service.dll'), 'LockSuite.Service.exe', 10000);
+  if not unlocked then AppendInstallLog('ADVERTENCIA: LockSuite.Service.dll sigue bloqueado antes de [Files].');
+  unlocked := WaitFileUnlocked(ExpandConstant('{app}\service\LockSuite.Core.dll'), 'LockSuite.Service.exe', 10000);
+  if not unlocked then AppendInstallLog('ADVERTENCIA: LockSuite.Core.dll sigue bloqueado antes de [Files].');
+  unlocked := WaitFileUnlocked(ExpandConstant('{app}\service\coreclr.dll'), 'LockSuite.Service.exe', 10000);
+  if not unlocked then AppendInstallLog('ADVERTENCIA: coreclr.dll sigue bloqueado antes de [Files].');
+  unlocked := WaitFileUnlocked(ExpandConstant('{app}\ui\{#MyAppExeName}'), 'LockSuite.UI.exe', 10000);
+  if not unlocked then AppendInstallLog('ADVERTENCIA: LockSuite.UI.exe sigue bloqueado antes de [Files].');
+  unlocked := WaitFileUnlocked(ExpandConstant('{app}\ui\LockSuite.UI.dll'), 'LockSuite.UI.exe', 10000);
+  if not unlocked then AppendInstallLog('ADVERTENCIA: LockSuite.UI.dll sigue bloqueado antes de [Files].');
 end;
 
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);

@@ -109,16 +109,10 @@ public sealed class BrowserExtensionPolicyManager
                     SyncChromiumBrowser(ChromeForceListSubKey, slot, enabled, def.ChromeExtensionId, ExtensionsCatalog.ChromeWebStoreUpdateUrl);
                     SyncChromiumBrowser(BraveForceListSubKey, slot, enabled, def.ChromeExtensionId, ExtensionsCatalog.ChromeWebStoreUpdateUrl);
 
-                    // Para Edge: usar Edge Add-ons nativo cuando existe (funciona tambien sin dominio AD);
-                    // sino usar Chrome Web Store ID como respaldo para equipos unidos a dominio / Entra ID.
-                    if (!string.IsNullOrWhiteSpace(def.EdgeExtensionId))
-                    {
-                        SyncChromiumBrowser(EdgeForceListSubKey, slot, enabled, def.EdgeExtensionId, ExtensionsCatalog.EdgeAddonsUpdateUrl);
-                    }
-                    else
-                    {
-                        SyncChromiumBrowser(EdgeForceListSubKey, slot, enabled, def.ChromeExtensionId, ExtensionsCatalog.ChromeWebStoreUpdateUrl);
-                    }
+                    // En Edge doméstico (sin dominio AD/Entra ID), ExtensionInstallForcelist ignora
+                    // entradas de clients2.google.com y marca advertencias en edge://policy.
+                    // Por eso en Edge escribimos únicamente extensiones con ID nativo de Edge Add-ons.
+                    SyncChromiumBrowser(EdgeForceListSubKey, slot, enabled, def.EdgeExtensionId, ExtensionsCatalog.EdgeAddonsUpdateUrl);
 
                     SyncFirefoxExtension(slot, enabled, def);
                 }

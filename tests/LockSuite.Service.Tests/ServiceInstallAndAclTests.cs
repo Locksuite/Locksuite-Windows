@@ -210,6 +210,47 @@ public class ServiceInstallAndAclTests : IDisposable
     }
 
     [Fact]
+    public void StartServiceCore_RetriesOnTransient1061_AndSucceeds()
+    {
+        int startCalls = 0;
+        int rc = Program.StartServiceCore(args =>
+        {
+            if (args.StartsWith("start ", StringComparison.Ordinal))
+            {
+                startCalls++;
+                return startCalls < 3 ? (1061, "", "No acepta controles") : (0, "", "");
+            }
+            return (0, "ESTADO : 4 RUNNING", "");
+        }, _ => { });
+
+        Assert.Equal(0, rc);
+        Assert.Equal(3, startCalls);
+    }
+
+    [Fact]
+    public void StartServiceCore_ToleratesInitialStoppedOnFirstPoll_ThenRunning()
+    {
+        int startCalls = 0;
+        int queries = 0;
+        int rc = Program.StartServiceCore(args =>
+        {
+            if (args.StartsWith("start ", StringComparison.Ordinal))
+            {
+                startCalls++;
+                return (0, "", "");
+            }
+            queries++;
+            return queries == 1
+                ? (0, "ESTADO : 1 STOPPED", "")
+                : (0, "ESTADO : 4 RUNNING", "");
+        }, _ => { });
+
+        Assert.Equal(0, rc);
+        Assert.Equal(1, startCalls);
+        Assert.Equal(2, queries);
+    }
+
+    [Fact]
     public void InstallServiceCore_MarkedForDelete1072_RetriesAndFailsCleanlyWithoutConfig()
     {
         var calls = new List<string>();

@@ -19,6 +19,7 @@ namespace LockSuite.Service.Dns;
 public sealed class DnsConfigurator
 {
     private const int PowerShellTimeoutMs = 25_000;
+    private const int ShutdownPowerShellTimeoutMs = 12_000;
     private readonly ILogger<DnsConfigurator> _logger;
     private readonly object _nrptLock = new();
     private readonly object _psLock = new();
@@ -350,7 +351,8 @@ public sealed class DnsConfigurator
         try
         {
             string psCommand = "Get-DnsClientNrptRule | Where-Object { $_.Comment -eq 'LockSuiteDNS' } | Remove-DnsClientNrptRule -Force -ErrorAction SilentlyContinue";
-            int exit = RunPowerShell(psCommand, out string err, abortOnShutdown: false);
+            int timeoutMs = _shuttingDown ? ShutdownPowerShellTimeoutMs : PowerShellTimeoutMs;
+            int exit = RunPowerShell(psCommand, out string err, abortOnShutdown: false, timeoutMs: timeoutMs);
             if (exit == 0)
             {
                 _nrptApplied = false;
@@ -387,7 +389,7 @@ public sealed class DnsConfigurator
         return Path.GetFileName(relativePath);
     }
 
-    private int RunPowerShell(string command, out string stderr, bool abortOnShutdown)
+    private int RunPowerShell(string command, out string stderr, bool abortOnShutdown, int timeoutMs = PowerShellTimeoutMs)
     {
         stderr = string.Empty;
         var psi = new ProcessStartInfo
@@ -419,7 +421,7 @@ public sealed class DnsConfigurator
             var outTask = process.StandardOutput.ReadToEndAsync();
             var errTask = process.StandardError.ReadToEndAsync();
 
-            if (!process.WaitForExit(PowerShellTimeoutMs))
+            if (!process.WaitForExit(timeoutMs))
             {
                 try { process.Kill(true); } catch { /* best-effort */ }
                 stderr = "timeout";

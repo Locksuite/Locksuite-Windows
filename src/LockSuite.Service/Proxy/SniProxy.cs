@@ -36,6 +36,7 @@ public sealed class SniProxy : IDisposable
     private readonly SemaphoreSlim _concurrency = new(512, 512);
     private readonly object _lifecycleGate = new();
     private readonly object _drainLock = new();
+    private readonly ManualResetEventSlim _disposeSignal = new(false);
     private Socket? _httpsListener;
     private Socket? _httpListener;
     private CancellationTokenSource? _cts;
@@ -55,6 +56,8 @@ public sealed class SniProxy : IDisposable
     private const int MaxHttpsClientHelloBytes = 32 * 1024;
     private const int MaxHttpHeaderBytes = 16 * 1024;
     private const int MaxTlsRecordPayloadBytes = 16 * 1024;
+    private const int MaxBindAttempts = 5;
+    private const int BindRetryDelayMs = 300;
 
     internal int HalfCloseIdleTimeoutMsOverrideForTests { get; set; }
 
@@ -104,58 +107,70 @@ public sealed class SniProxy : IDisposable
 
             StopCoreLocked(waitForDrain: false);
 
-            var cts = new CancellationTokenSource();
-            Socket? httpsSock = null;
-            Socket? httpSock = null;
-
-            try
+            for (int attempt = 1; attempt <= MaxBindAttempts; attempt++)
             {
-                // Listener HTTPS (443)
-                httpsSock = new Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp);
-                httpsSock.SetSocketOption(SocketOptionLevel.Socket, SocketOptionName.ExclusiveAddressUse, true);
-                httpsSock.Bind(new IPEndPoint(IPAddress.Loopback, _httpsPort));
-                httpsSock.Listen(128);
-                int boundHttps = ((IPEndPoint)httpsSock.LocalEndPoint!).Port;
+                if (_disposed || _disposeSignal.IsSet) return;
 
-                // Listener HTTP (80)
-                httpSock = new Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp);
-                httpSock.SetSocketOption(SocketOptionLevel.Socket, SocketOptionName.ExclusiveAddressUse, true);
-                httpSock.Bind(new IPEndPoint(IPAddress.Loopback, _httpPort));
-                httpSock.Listen(128);
-                int boundHttp = ((IPEndPoint)httpSock.LocalEndPoint!).Port;
+                var cts = new CancellationTokenSource();
+                Socket? httpsSock = null;
+                Socket? httpSock = null;
 
-                _cts = cts;
-                _httpsListener = httpsSock;
-                _httpListener = httpSock;
-                BoundHttpsPort = boundHttps;
-                BoundHttpPort = boundHttp;
-                IsHttpsListening = true;
-                IsHttpListening = true;
+                try
+                {
+                    // Listener HTTPS (443)
+                    httpsSock = new Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp);
+                    httpsSock.SetSocketOption(SocketOptionLevel.Socket, SocketOptionName.ExclusiveAddressUse, true);
+                    httpsSock.Bind(new IPEndPoint(IPAddress.Loopback, _httpsPort));
+                    httpsSock.Listen(128);
+                    int boundHttps = ((IPEndPoint)httpsSock.LocalEndPoint!).Port;
 
-                _httpsAcceptTask = Task.Run(() => AcceptLoopAsync(httpsSock, isHttps: true, cts.Token));
-                _httpAcceptTask = Task.Run(() => AcceptLoopAsync(httpSock, isHttps: false, cts.Token));
+                    // Listener HTTP (80)
+                    httpSock = new Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp);
+                    httpSock.SetSocketOption(SocketOptionLevel.Socket, SocketOptionName.ExclusiveAddressUse, true);
+                    httpSock.Bind(new IPEndPoint(IPAddress.Loopback, _httpPort));
+                    httpSock.Listen(128);
+                    int boundHttp = ((IPEndPoint)httpSock.LocalEndPoint!).Port;
 
-                _logger.LogInformation("SNI Proxy (HTTPS) escuchando en 127.0.0.1:{Port}", BoundHttpsPort);
-                _logger.LogInformation("SNI Proxy (HTTP) escuchando en 127.0.0.1:{Port}", BoundHttpPort);
-            }
-            catch (Exception ex)
-            {
-                // Bind parcial o falla: cerrar ambos listeners para no dejar puertos abiertos con IsListening=false
-                try { httpsSock?.Close(); } catch { }
-                try { httpsSock?.Dispose(); } catch { }
-                try { httpSock?.Close(); } catch { }
-                try { httpSock?.Dispose(); } catch { }
-                try { cts.Dispose(); } catch { }
+                    _cts = cts;
+                    _httpsListener = httpsSock;
+                    _httpListener = httpSock;
+                    BoundHttpsPort = boundHttps;
+                    BoundHttpPort = boundHttp;
+                    IsHttpsListening = true;
+                    IsHttpListening = true;
 
-                _httpsListener = null;
-                _httpListener = null;
-                BoundHttpsPort = 0;
-                BoundHttpPort = 0;
-                IsHttpsListening = false;
-                IsHttpListening = false;
-                _cts = null;
+                    _httpsAcceptTask = Task.Run(() => AcceptLoopAsync(httpsSock, isHttps: true, cts.Token));
+                    _httpAcceptTask = Task.Run(() => AcceptLoopAsync(httpSock, isHttps: false, cts.Token));
 
-                _logger.LogError(ex, "No se pudo enlazar SNI Proxy en 127.0.0.1:{HttpsPort}/{HttpPort}; listeners revertidos.", _httpsPort, _httpPort);
+                    _logger.LogInformation("SNI Proxy (HTTPS) escuchando en 127.0.0.1:{Port}", BoundHttpsPort);
+                    _logger.LogInformation("SNI Proxy (HTTP) escuchando en 127.0.0.1:{Port}", BoundHttpPort);
+                    return;
+                }
+                catch (Exception ex)
+                {
+                    // Bind parcial o falla: cerrar ambos listeners para no dejar puertos abiertos con IsListening=false
+                    try { httpsSock?.Close(); } catch { }
+                    try { httpsSock?.Dispose(); } catch { }
+                    try { httpSock?.Close(); } catch { }
+                    try { httpSock?.Dispose(); } catch { }
+                    try { cts.Dispose(); } catch { }
+
+                    _httpsListener = null;
+                    _httpListener = null;
+                    BoundHttpsPort = 0;
+                    BoundHttpPort = 0;
+                    IsHttpsListening = false;
+                    IsHttpListening = false;
+                    _cts = null;
+
+                    _logger.LogError(ex, "No se pudo enlazar SNI Proxy en 127.0.0.1:{HttpsPort}/{HttpPort} (intento {Attempt}/{Max}); listeners revertidos.",
+                        _httpsPort, _httpPort, attempt, MaxBindAttempts);
+
+                    if (attempt < MaxBindAttempts)
+                    {
+                        if (_disposeSignal.Wait(BindRetryDelayMs)) return;
+                    }
+                }
             }
         }
     }
@@ -894,12 +909,14 @@ public sealed class SniProxy : IDisposable
 
     public void Dispose()
     {
+        try { _disposeSignal.Set(); } catch (ObjectDisposedException) { }
         lock (_lifecycleGate)
         {
             if (_disposed) return;
             _disposed = true;
             StopCoreLocked(waitForDrain: true);
             _concurrency.Dispose();
+            _disposeSignal.Dispose();
         }
     }
 }

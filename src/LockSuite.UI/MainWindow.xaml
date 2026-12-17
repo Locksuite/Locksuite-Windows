@@ -815,7 +815,7 @@
                         </Grid>
 
                         <!-- Info Tip Banner matching ViewInicio -->
-                        <Border Background="#E8F0FE" CornerRadius="12" Padding="14,10" Margin="0,0,0,18">
+                        <Border Background="#E8F0FE" CornerRadius="12" Padding="14,10" Margin="0,0,0,12">
                             <Grid>
                                 <Grid.ColumnDefinitions>
                                     <ColumnDefinition Width="Auto"/>
@@ -826,7 +826,35 @@
                                           Data="M12,2C6.48,2,2,6.48,2,12s4.48,10,10,10s10-4.48,10-10S17.52,2,12,2z M13,17h-2v-6h2V17z M13,9h-2V7h2V9z"/>
                                 </Viewbox>
                                 <TextBlock Grid.Column="1" FontSize="12.5" Foreground="#041E49" TextWrapping="Wrap" VerticalAlignment="Center"
-                                           Text="Se instalan por política del navegador sin habilitar Chrome Web Store. Si el navegador está abierto al agregar o quitar una, cerralo y volvé a abrirlo (o recargá chrome://policy)."/>
+                                           Text="Se instalan por política del navegador sin habilitar Chrome Web Store. Si el navegador está cerrado, se aplican apenas lo abrís."/>
+                            </Grid>
+                        </Border>
+
+                        <!-- Running Browsers Action Bar (visible only when Chrome/Brave/Edge/Firefox are alive) -->
+                        <Border Background="#FEF7E0" BorderBrush="#F9AB00" BorderThickness="1"
+                                CornerRadius="12" Padding="14,10" Margin="0,0,0,18"
+                                Visibility="{Binding HasRunningBrowsers, Converter={StaticResource BoolToVis}}">
+                            <Grid>
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*"/>
+                                    <ColumnDefinition Width="Auto"/>
+                                </Grid.ColumnDefinitions>
+
+                                <TextBlock Grid.Column="0" FontSize="12.5" Foreground="#7A4100" TextWrapping="Wrap"
+                                           VerticalAlignment="Center" Margin="0,0,12,0"
+                                           Text="{Binding RunningBrowsersSummaryText}"/>
+
+                                <WrapPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
+                                    <Button Content="Aplicar ahora (reiniciar navegadores)"
+                                            Style="{StaticResource M3FilledButtonStyle}"
+                                            Padding="14,7" FontSize="12" Margin="0,0,8,0"
+                                            Click="BtnRestartBrowsers_Click"/>
+                                    <Button Content="Abrir chrome://policy"
+                                            Style="{StaticResource M3OutlinedButtonStyle}"
+                                            Padding="12,7" FontSize="12"
+                                            Visibility="{Binding HasRunningChromiumPolicyBrowser, Converter={StaticResource BoolToVis}}"
+                                            Click="BtnOpenBrowserPolicy_Click"/>
+                                </WrapPanel>
                             </Grid>
                         </Border>
 

@@ -551,42 +551,76 @@ public static class Program
     {
         log?.Invoke($"Iniciando servicio '{ServiceName}'...");
         Console.WriteLine($"Iniciando servicio '{ServiceName}'...");
-        var startRes = runSc($"start {ServiceName}");
-        // 1056 = ERROR_SERVICE_ALREADY_RUNNING
-        if (startRes.ExitCode != 0 && startRes.ExitCode != 1056)
-        {
-            string msg = $"sc.exe start falló con código {startRes.ExitCode}. {startRes.StdOut} {startRes.StdErr}".Trim();
-            log?.Invoke("ERROR: " + msg);
-            Console.Error.WriteLine(msg);
-            return startRes.ExitCode;
-        }
 
-        // Esperar hasta 25 s (50 * 500 ms) a que salga de START_PENDING y confirme RUNNING.
-        for (int i = 0; i < 50; i++)
+        for (int startAttempt = 1; startAttempt <= 3; startAttempt++)
         {
-            var q = runSc($"query {ServiceName}");
-            if (q.ExitCode != 0)
+            var startRes = runSc($"start {ServiceName}");
+            // 1056 = ERROR_SERVICE_ALREADY_RUNNING
+            if (startRes.ExitCode != 0 && startRes.ExitCode != 1056)
             {
-                log?.Invoke($"ERROR: sc.exe query tras start devolvió {q.ExitCode}");
-                return q.ExitCode;
+                // 1053 = timeout, 1061 = no acepta controles aún, 1072 = marcado para eliminación (transitorio tras cierre/upgrade)
+                if ((startRes.ExitCode == 1053 || startRes.ExitCode == 1061 || startRes.ExitCode == 1072) && startAttempt < 3)
+                {
+                    log?.Invoke($"ADVERTENCIA: sc.exe start devolvió código transitorio {startRes.ExitCode} (intento {startAttempt}/3); reintentando...");
+                    sleepMs(1500);
+                    continue;
+                }
+
+                string msg = $"sc.exe start falló con código {startRes.ExitCode}. {startRes.StdOut} {startRes.StdErr}".Trim();
+                log?.Invoke("ERROR: " + msg);
+                Console.Error.WriteLine(msg);
+                return startRes.ExitCode;
             }
-            if (q.StdOut.Contains("RUNNING", StringComparison.OrdinalIgnoreCase))
+
+            bool stoppedPrematurely = false;
+            // Esperar hasta 25 s (50 * 500 ms) a que salga de START_PENDING y confirme RUNNING.
+            for (int i = 0; i < 50; i++)
             {
-                log?.Invoke($"Servicio '{ServiceName}' confirmado en estado RUNNING.");
-                return 0;
+                var q = runSc($"query {ServiceName}");
+                if (q.ExitCode != 0)
+                {
+                    log?.Invoke($"ERROR: sc.exe query tras start devolvió {q.ExitCode}");
+                    return q.ExitCode;
+                }
+                if (q.StdOut.Contains("RUNNING", StringComparison.OrdinalIgnoreCase))
+                {
+                    log?.Invoke($"Servicio '{ServiceName}' confirmado en estado RUNNING.");
+                    return 0;
+                }
+                if (q.StdOut.Contains("STOPPED", StringComparison.OrdinalIgnoreCase))
+                {
+                    if (i == 0)
+                    {
+                        sleepMs(500);
+                        continue;
+                    }
+
+                    log?.Invoke($"ADVERTENCIA: el servicio '{ServiceName}' figuró STOPPED tras start (intento {startAttempt}/3).\n{q.StdOut}");
+                    stoppedPrematurely = true;
+                    break;
+                }
+                sleepMs(500);
             }
-            if (q.StdOut.Contains("STOPPED", StringComparison.OrdinalIgnoreCase))
+
+            if (stoppedPrematurely)
             {
-                log?.Invoke($"ERROR: el servicio '{ServiceName}' se detuvo inmediatamente tras intentar iniciarse.\n{q.StdOut}");
+                if (startAttempt < 3)
+                {
+                    sleepMs(1500);
+                    continue;
+                }
+
+                log?.Invoke($"ERROR: el servicio '{ServiceName}' se detuvo inmediatamente tras intentar iniciarse.");
                 Console.Error.WriteLine($"El servicio '{ServiceName}' se detuvo inmediatamente tras iniciar.");
                 return 1;
             }
-            sleepMs(500);
+
+            string timeoutMsg = $"ERROR: '{ServiceName}' siguió en START_PENDING y no alcanzó RUNNING tras 25 s.";
+            log?.Invoke(timeoutMsg);
+            Console.Error.WriteLine(timeoutMsg);
+            return 1;
         }
 
-        string timeoutMsg = $"ERROR: '{ServiceName}' siguió en START_PENDING y no alcanzó RUNNING tras 25 s.";
-        log?.Invoke(timeoutMsg);
-        Console.Error.WriteLine(timeoutMsg);
         return 1;
     }
 
