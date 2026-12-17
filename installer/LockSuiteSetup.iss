@@ -153,11 +153,19 @@ begin
   TrialHoursPage.Values[0] := '24';
 end;
 
+function ShouldSkipPage(PageID: Integer): Boolean;
+begin
+  Result := False;
+  if WizardSilent and ((PageID = PwPage.ID) or (PageID = TrialOptPage.ID) or (PageID = TrialHoursPage.ID)) then
+    Result := True;
+end;
+
 function NextButtonClick(CurPageID: Integer): Boolean;
 var
   h: Integer;
 begin
   Result := True;
+  if WizardSilent then Exit;
   if CurPageID = PwPage.ID then
   begin
     if PwPage.Values[0] = '' then
@@ -634,7 +642,8 @@ begin
   GetWindowsVersionEx(Version);
   if Version.Major < 10 then
   begin
-    MsgBox('LockSuite requiere Windows 10 o Windows 11 para operar con Windows Filtering Platform.', mbCriticalError, MB_OK);
+    if not WizardSilent then
+      MsgBox('LockSuite requiere Windows 10 o Windows 11 para operar con Windows Filtering Platform.', mbCriticalError, MB_OK);
     Result := False;
     Exit;
   end;
