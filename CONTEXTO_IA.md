@@ -5,10 +5,10 @@
 
 ## 1. Snapshot actual
 
-- **Versión vigente publicada:** `v0.6.10` (2026-12-16) — fuente única sincronizada en `Directory.Build.props`, `Program.Version` (`src/LockSuite.Service/Program.cs`) y `MyAppVersion` (`installer/LockSuiteSetup.iss`).
+- **Versión vigente publicada:** `v0.6.11` (2026-12-16) — fuente única sincronizada en `Directory.Build.props`, `Program.Version` (`src/LockSuite.Service/Program.cs`) y `MyAppVersion` (`installer/LockSuiteSetup.iss`).
 - **Repositorio GitHub oficial:** `https://github.com/Locksuite/Locksuite-Windows` (rama `main`, remoto `origin`).
 - **Identidad Git / GitHub CLI:** usuario `Locksuite` (`locksuite@users.noreply.github.com`), autenticado en `gh` con scopes `repo` y `workflow`.
-- **Release vigente en GitHub:** `v0.6.10` con `LockSuiteSetup-0.6.10.exe` y `SHA256SUMS.txt`.
+- **Release vigente en GitHub:** `v0.6.11` con `LockSuiteSetup-0.6.11.exe` y `SHA256SUMS.txt`.
 - **Suite de tests:** **993/993 verdes** (`702` en `LockSuite.Core.Tests` + `291` en `LockSuite.Service.Tests`).
 - **Entorno de desarrollo:** Windows 11 `win-x64`, .NET 8 SDK (`dotnet` o `%USERPROFILE%\.dotnet\dotnet.exe`), Inno Setup 6 (`ISCC.exe`), GitHub CLI (`gh`).
 - **Preferencias del usuario:** responder en español y de forma concisa. **No tocar ni referenciar la unidad `F:`.**
@@ -149,10 +149,10 @@ Contiene registros superados de las sesiones 1 a 16 ya integrados en el código 
 & "$env:USERPROFILE\.dotnet\dotnet.exe" test LockSuite.sln -c Release
 
 # Publicar nueva versión (compila, testea, empaqueta, genera SHA256SUMS, commitea, pushea y crea Release)
-powershell -NoProfile -ExecutionPolicy Bypass -File scripts\publish-release.ps1 -Version "0.6.10" -Notes "Descripcion"
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts\publish-release.ps1 -Version "0.6.11" -Notes "Descripcion"
 
 # Verificar release publicado en GitHub
-gh release view v0.6.10 --repo Locksuite/Locksuite-Windows
+gh release view v0.6.11 --repo Locksuite/Locksuite-Windows
 
 # Diagnóstico / rescate en VM (como Administrador)
 sc.exe query LockSuiteService
@@ -198,11 +198,12 @@ Get-DnsClientNrptRule | Where-Object { $_.Comment -eq 'LockSuiteDNS' }
 | `v0.6.8` (2026-12-16) | Auditoría integral multi-agente y reparación completa de auto-actualizaciones, servicio, núcleo y UI: (1) **Auto-actualización y UI:** `UpdateManager` con `UpdateStatusDto` observable, `InitialDelay=15s`, backoff ante fallos (`30s→4h`), reacción a `NotifyNetworkReady`, defer en portal cautivo, descarga `.part` con timeout por chunk (`45s`), validación HTTPS+redirect+SHA-256 hex, `pending-update.json` y `/LOG=setup-update.log`; comando IPC `CheckForUpdates`, versión unificada en `Directory.Build.props`, controles/banners/botón `"Buscar actualizaciones"` en `Ayuda` y `Sistema`, y relanzamiento fluido de `LockSuite.UI.exe` tras upgrade; `LockSuiteSetup.iss` desactiva temporalmente `sc failure` en `PrepareToInstall`, espera hasta `35s` con `sc query`, agrega `restartreplace` y relanza UI en sesión de usuario si estaba abierta; `publish-release.ps1` y CI evitan carrera de SHA-256 y mojibake UTF-8; (2) **Red/WFP/DNS/SNI/Worker:** `await Task.Yield()` al inicio de `ExecuteAsync` (cierra Error 1053), cancelación inmediata de PowerShell en `BeginShutdown`, suspensión NRPT coordinada con portal cautivo, soporte IPv6-only bajo `SniProxy`, filtrado de IPs privadas en `!useSniProxy`, presupuesto `QueryUpstreamAsync` + fallback en `SERVFAIL`/`REFUSED`, truncado UDP/EDNS0, cierre de fugas de sockets/semáforos en `DnsResolver`/`SniProxy`, anti-pipelining y URI absoluta en `SniProxy`, drenaje `30s`, enumeración en `WfpManager.HardReset` y corrección de carreras con `Rollback`; (3) **Core/Config/Security/Trial/Portal/Feedback:** IDN/Punycode y `TrimEnd('.')` en `DomainMatcher`, refuerzo `CoversKosherBlockedSites` y `KosherBlockDomains`, escape `\#`/`\|` y preservación de packs desactivados en `DomainBackupText`, clone-before-write y recuperación desde `dominios-backup.txt` en `ConfigManager`, sesión `SecurityManager.ValidateSession` con `TryUpdate`, rollback de `TrialManager.Decided` si falta/falla `unins000.exe`, NRPT fuera de `_lock` y cierre de `<form action>`/`200 OK` HTML/anti-SSRF en `CaptivePortalManager`, y sanitización PII + logs recientes en `FeedbackManager`; (4) **UI WPF:** fix crashes modales de `FeedbackDialog` (`ShowWindow` Win32 + `Ctrl+V` + bloqueo durante envío), `OnClosing` a bandeja + `EventWaitHandle` para segunda instancia, manejadores globales de excepciones, preservación de `TwoWay Binding` y `<Expander>`s, sincronización de sesión 15 min, hora local `UtcToLocal` y `SizeToContent` en diálogos (993/993 tests). |
 | `v0.6.9` (2026-12-16) | Mejoras de UX en `LockSuite.UI` para prueba real del auto-actualizador: atajo `Ctrl+F` para enfocar los buscadores (`TxtUserSearch`/`TxtPackSearch`) con tooltip indicador, tooltip dinámico con versión y estado real en el ícono de bandeja (`TrayTooltipText` con deduplicación en `TrayIconHelper`), y visualización de la última hora de comprobación de actualizaciones (`UpdateLastCheckText`) en la vista `Ayuda` (993/993 tests). |
 | `v0.6.10` (2026-12-16) | Fix crítico en `LockSuiteSetup.iss` para auto-actualizaciones silenciosas (`/VERYSILENT`): `ShouldSkipPage` omite `PwPage`/`TrialOptPage`/`TrialHoursPage` en modo silencioso, `NextButtonClick` retorna inmediatamente con `WizardSilent` y `InitializeSetup` protege su `MsgBox` con `not WizardSilent`, evitando que el instalador quede colgado en sesión 0 mostrando `"Ingrese una contrasena maestra."` (993/993 tests). |
+| `v0.6.11` (2026-12-16) | Fix en `MainViewModel.RefreshDataAsync`: asigna `IsDnsListening`, `IsWfpActive`, `IsSimulationMode`, `CaptivePortalActive`, etc. antes de `IsConnected = true` para evitar que `IsDnsDown` (`_isConnected && !_isDnsListening`) dispare una falsa notificación *"Resolutor DNS detenido — El puerto 53 está ocupado por otro programa"* al conectar (993/993 tests). |
 
 ---
 
 ## 9. Próximo paso
 
-1. En la PC cliente con `v0.6.8` trabada en el intento de `v0.6.9`: matar `LockSuiteSetup-0.6.9*` y reiniciar `LockSuiteService` para que salga del estado `Installing`; luego verificar que descargue e instale automáticamente `v0.6.10` sin colgarse y reabra la UI mostrando `v0.6.10`, el tooltip en bandeja, `Ctrl+F` y la hora de comprobación en `Ayuda`.
+1. En la PC cliente: destrabar el intento previo de `0.6.9` si sigue colgado (matando `LockSuiteSetup*`, borrando `pending-update.json` y reiniciando `LockSuiteService`) y verificar que actualice automáticamente a `v0.6.11` sin notificaciones falsas de puerto 53 y mostrando `v0.6.11`, el tooltip en bandeja, `Ctrl+F` y la última comprobación en `Ayuda`.
 2. Probar en VM real el instalador `v0.6.9`: cambio de red / portal cautivo HTML directo, Google Chat descarga de videos, reporte con captura retardada 3s (`FeedbackDialog`) y modo de prueba (`prompt` y `autoremove`).
 3. A mediano plazo: verificar firma Authenticode en `UpdateManager` cuando se cuente con certificado de firma, y empaquetado offline de la extensión del navegador.

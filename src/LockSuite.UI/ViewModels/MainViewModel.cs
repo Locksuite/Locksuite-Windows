@@ -891,7 +891,8 @@ public sealed class MainViewModel : ViewModelBase, IDisposable
                     ClearLocalSession();
                 }
 
-                IsConnected = true;
+                // Actualizar primero los flags de estado antes de IsConnected = true, para evitar que
+                // IsDnsDown (_isConnected && !_isDnsListening) dispare una falsa alarma al conectar.
                 IsWfpActive = status.IsWfpActive;
                 IsSimulationMode = status.IsSimulationMode;
                 IsDnsListening = status.IsDnsListening;
@@ -927,6 +928,8 @@ public sealed class MainViewModel : ViewModelBase, IDisposable
                     CaptivePortalUrl = null;
                     _captivePortalOutcome = null;
                 }
+
+                IsConnected = true;
 
                 ApplyUpdateStatus(status.UpdateStatus);
 
