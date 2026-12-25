@@ -213,12 +213,23 @@ public sealed class DnsResolver : IDisposable
             {
                 if (_disposed) return;
                 Socket? socket = null;
+                Socket? preboundTcp = null;
                 try
                 {
-                    socket = new Socket(AddressFamily.InterNetwork, SocketType.Dgram, ProtocolType.Udp);
-                    socket.SetSocketOption(SocketOptionLevel.Socket, SocketOptionName.ExclusiveAddressUse, true);
-                    DisableUdpConnReset(socket);
-                    socket.Bind(_listenEndpoint);
+                    if (_listenEndpoint.Port == 0)
+                    {
+                        // Puerto efimero (tests): reservar UDP y TCP en el MISMO numero de puerto.
+                        // Si solo se enlaza UDP y el TCP falla porque otro socket ya usa ese puerto,
+                        // un cliente TCP terminaria conectado a un listener ajeno.
+                        (socket, preboundTcp) = BindEphemeralUdpTcpPair();
+                    }
+                    else
+                    {
+                        socket = new Socket(AddressFamily.InterNetwork, SocketType.Dgram, ProtocolType.Udp);
+                        socket.SetSocketOption(SocketOptionLevel.Socket, SocketOptionName.ExclusiveAddressUse, true);
+                        DisableUdpConnReset(socket);
+                        socket.Bind(_listenEndpoint);
+                    }
 
                     var cts = new CancellationTokenSource();
                     lock (_lifecycleLock)
@@ -227,6 +238,7 @@ public sealed class DnsResolver : IDisposable
                         {
                             cts.Dispose();
                             socket.Dispose();
+                            preboundTcp?.Dispose();
                             return;
                         }
                         _listenerSocket = socket;
@@ -238,12 +250,13 @@ public sealed class DnsResolver : IDisposable
 
                     _logger.LogInformation("Resolutor DNS local (UDP) iniciado y escuchando en {Endpoint}", socket.LocalEndPoint);
 
-                    TryStartTcpListener((IPEndPoint)socket.LocalEndPoint!, cts.Token);
+                    TryStartTcpListener((IPEndPoint)socket.LocalEndPoint!, cts.Token, preboundTcp);
                     return;
                 }
-                    catch (Exception ex)
+                catch (Exception ex)
                 {
                     try { socket?.Dispose(); } catch { /* best-effort */ }
+                    try { preboundTcp?.Dispose(); } catch { /* best-effort */ }
                     _logger.LogError(ex, "Fallo al enlazar el resolutor DNS en {Endpoint} (intento {Attempt}/{Max})",
                         _listenEndpoint, attempt, MaxBindAttempts);
                     if (attempt < MaxBindAttempts)
@@ -261,14 +274,52 @@ public sealed class DnsResolver : IDisposable
         }
     }
 
-    private void TryStartTcpListener(IPEndPoint boundUdpEndpoint, CancellationToken token)
+    /// <summary>
+    /// Enlaza un par UDP+TCP en el mismo puerto efimero de loopback. Primero toma un puerto
+    /// TCP libre y luego intenta UDP en ese numero; si UDP esta ocupado, reintenta con otro.
+    /// </summary>
+    private (Socket Udp, Socket Tcp) BindEphemeralUdpTcpPair()
     {
-        Socket? tcpSocket = null;
+        const int maxPairAttempts = 20;
+        Exception? lastError = null;
+        for (int i = 0; i < maxPairAttempts; i++)
+        {
+            Socket? tcp = null;
+            Socket? udp = null;
+            try
+            {
+                tcp = new Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp);
+                tcp.SetSocketOption(SocketOptionLevel.Socket, SocketOptionName.ExclusiveAddressUse, true);
+                tcp.Bind(new IPEndPoint(_listenEndpoint.Address, 0));
+                int port = ((IPEndPoint)tcp.LocalEndPoint!).Port;
+
+                udp = new Socket(AddressFamily.InterNetwork, SocketType.Dgram, ProtocolType.Udp);
+                udp.SetSocketOption(SocketOptionLevel.Socket, SocketOptionName.ExclusiveAddressUse, true);
+                DisableUdpConnReset(udp);
+                udp.Bind(new IPEndPoint(_listenEndpoint.Address, port));
+                return (udp, tcp);
+            }
+            catch (SocketException ex)
+            {
+                lastError = ex;
+                try { udp?.Dispose(); } catch { /* best-effort */ }
+                try { tcp?.Dispose(); } catch { /* best-effort */ }
+            }
+        }
+        throw lastError ?? new SocketException((int)SocketError.AddressAlreadyInUse);
+    }
+
+    private void TryStartTcpListener(IPEndPoint boundUdpEndpoint, CancellationToken token, Socket? preboundTcp = null)
+    {
+        Socket? tcpSocket = preboundTcp;
         try
         {
-            tcpSocket = new Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp);
-            tcpSocket.SetSocketOption(SocketOptionLevel.Socket, SocketOptionName.ExclusiveAddressUse, true);
-            tcpSocket.Bind(boundUdpEndpoint);
+            if (tcpSocket == null)
+            {
+                tcpSocket = new Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp);
+                tcpSocket.SetSocketOption(SocketOptionLevel.Socket, SocketOptionName.ExclusiveAddressUse, true);
+                tcpSocket.Bind(boundUdpEndpoint);
+            }
             tcpSocket.Listen(64);
             lock (_lifecycleLock)
             {
